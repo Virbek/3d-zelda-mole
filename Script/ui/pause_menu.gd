@@ -103,7 +103,7 @@ func _on_main_menu_pressed() -> void:
 
 
 func _on_quit_pressed() -> void:
-	get_tree().quit()
+	Sfx.quit_game()   # coupe les sons avant de quitter
 
 
 func _on_volume_changed(value: float) -> void:

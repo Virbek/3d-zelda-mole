@@ -20,6 +20,10 @@ extends Area3D
 @export var dodge_radius: float = 1.1
 ## Dard d'acier chauffé au lieu de la boule : allongé dans le sens du tir
 @export var needle: bool = true
+## Caisse lancée par le drone (machines.glb) au lieu du dard. Le tireur la
+## règle avant d'ajouter le projectile à la scène.
+@export var crate: bool = false
+@export var crate_tumble: float = 7.0   ## rad/s, culbute en vol
 
 ## Renseignés par le tireur au moment du spawn
 var direction: Vector3 = Vector3.FORWARD
@@ -32,6 +36,7 @@ var _dead: bool = false
 var _dodged: bool = false
 var _player_hurt: Area3D = null
 var _aimed: bool = false   ## le dard est orienté une fois la direction connue
+var _crate_model: Node3D = null
 
 @onready var mesh: MeshInstance3D = $MeshInstance3D
 
@@ -42,8 +47,19 @@ func _ready() -> void:
 	for n in get_tree().get_nodes_in_group("player_hurt"):
 		_player_hurt = n as Area3D
 		break
-	if needle:
+	if crate:
+		_make_crate()
+	elif needle:
 		_make_needle()
+
+
+## Remplace la boule par la caisse du drone, habillée comme lui.
+func _make_crate() -> void:
+	var built: Array = MachinePalette.build("Crate", 0.01, [])
+	_crate_model = built[0]
+	mesh.mesh = null
+	mesh.add_child(_crate_model)
+	_crate_model.rotation = Vector3(randf() * TAU, randf() * TAU, 0.0)
 
 
 ## Remplace la boule par un dard : cône d'acier, pointe chauffée à blanc
@@ -84,7 +100,10 @@ func _physics_process(delta: float) -> void:
 		return
 
 	global_position = to
-	if needle:
+	if _crate_model != null:
+		_crate_model.rotate_x(crate_tumble * delta)
+		_crate_model.rotate_z(crate_tumble * 0.6 * delta)
+	elif needle:
 		# La direction n'est connue qu'après le _ready : on oriente au 1er pas
 		if not _aimed and direction.length() > 0.01:
 			look_at(global_position + direction, Vector3.UP)
@@ -179,7 +198,7 @@ func _on_body_entered(body: Node3D) -> void:
 ## sans qu'on comprenne qu'il a touché quelque chose.
 func _pop() -> void:
 	_dead = true
-	Sfx.play("projectile_hit", global_position, -4.0)
+	Sfx.play("crate_smash" if crate else "projectile_hit", global_position, -4.0)
 	set_deferred("monitoring", false)
 
 	var t := create_tween().set_parallel(true)

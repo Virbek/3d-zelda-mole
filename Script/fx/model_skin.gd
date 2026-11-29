@@ -49,3 +49,37 @@ static func apply(root: Node, colors: Dictionary, glow: Dictionary, outline: flo
 				mi.set_surface_override_material(s, ToonBuilder.toon_material(color, w, true))
 		touched.append(mi)
 	return touched
+
+
+## Variante pour les modèles qui se teintent (ennemis) : `overrides` remplace
+## certains matériaux par un matériau fourni (yeux lumineux, ailes), les
+## autres deviennent toon (avec liseré) et sont ajoutés à `tinted` sous la
+## forme [ShaderMaterial, Color] pour que set_tint puisse les colorer.
+static func apply_tinted(root: Node, colors: Dictionary, overrides: Dictionary, outline: float, tinted: Array) -> void:
+	for node: Node in root.find_children("*", "MeshInstance3D", true, false):
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		for s in mi.mesh.get_surface_count():
+			var src: Material = mi.mesh.surface_get_material(s)
+			var mat_name: String = src.resource_name if src != null else ""
+			if overrides.has(mat_name):
+				mi.set_surface_override_material(s, overrides[mat_name])
+				if mat_name == "wing":
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				continue
+			var color: Color = colors.get(mat_name, Color.MAGENTA)
+			var mat: Material = ToonBuilder.toon_material(color, outline, true)
+			mi.set_surface_override_material(s, mat)
+			if mat is ShaderMaterial:
+				tinted.append([mat, color])
+
+
+## Aile translucide d'insecte, partagée.
+static func wing_material(color: Color = Color(0.95, 0.9, 0.78, 0.45)) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.albedo_color = color
+	return m

@@ -111,12 +111,12 @@ var _base_mesh_y: float = 0.0
 var _flash_tween: Tween
 var _tele_tween: Tween
 
-## Apparence du lucane-cisaille (null si désactivée : on garde la capsule)
+## Apparence du digger (null si désactivée : on garde la capsule)
 @export var use_beetle_model: bool = true
 ## Taille de l'ennemi (modèle, collisions, zones de coup). Les distances
 ## d'approche et d'attaque suivent, pour qu'il touche toujours à portée.
 @export var size_scale: float = 0.75
-var _model: StagBeetleModel = null
+var _model: DiggerModel = null
 
 
 func _ready() -> void:
@@ -136,10 +136,10 @@ func _ready() -> void:
 	mesh.material_override = _mat
 	_base_color = _mat.albedo_color
 
-	# Le lucane est rangé sous le mesh : il hérite de l'inclinaison, de
+	# Le digger est rangé sous le mesh : il hérite de l'inclinaison, de
 	# l'écrasement et des secousses que ce script applique déjà au mesh.
 	if use_beetle_model:
-		_model = StagBeetleModel.new()
+		_model = DiggerModel.new()
 		mesh.add_child(_model)
 		_model.position.y = -_base_mesh_y   # pattes au sol
 		mesh.mesh = null
@@ -197,35 +197,43 @@ func _apply_size() -> void:
 	circle_distance *= lerpf(1.0, size_scale, 0.5)
 
 
-## Visuel uniquement : pinces, pattes, yeux et teinte du lucane.
+## Visuel uniquement : queue-pioche, yeux et teinte du digger.
 func _process(delta: float) -> void:
 	if _model == null:
 		return
 	_model.set_tint(_mat.albedo_color, _base_color)
 
-	var open: float = 0.0
+	var raise: float = 0.0
+	var strike: float = 0.0
 	var threat: float = 0.0
 	match state:
 		State.WINDUP:
-			# Les pinces s'écartent pendant tout le télégraphe
-			open = clampf(_t / windup_time, 0.0, 1.0)
-			threat = open
+			# La queue s'arme vers l'arrière pendant tout le télégraphe
+			raise = clampf(_t / windup_time, 0.0, 1.0)
+			threat = raise
 		State.STRIKE:
-			# Claquement : fermeture complète dans la première moitié de la frappe
-			open = 1.0 - clampf(_t / maxf(strike_time * 0.4, 0.01), 0.0, 1.0)
+			# La pioche s'abat dans la première moitié de la frappe
+			strike = clampf(_t / maxf(strike_time * 0.5, 0.01), 0.0, 1.0)
+			strike = 1.0 - (1.0 - strike) * (1.0 - strike)
+			raise = 1.0 - strike
 			threat = 1.0
+		State.RECOVER:
+			# Pioche plantée : elle reste coincée, puis se dégage lentement
+			var k: float = clampf(_t / maxf(recover_time, 0.01), 0.0, 1.0)
+			strike = 1.0 - smoothstep(0.35, 1.0, k)
 		State.STUNNED:
-			open = 0.45 + sin(_t * 9.0) * 0.3
-		State.DEAD, State.RECOVER, State.HURT:
-			open = 0.0
-		_:
-			# Cliquetis menaçant en approche
-			open = 0.12 + sin(Time.get_ticks_msec() * 0.008) * 0.08
-	_model.set_pincers(open)
+			strike = 0.25 + sin(_t * 7.0) * 0.12
+	_model.set_pick(raise, strike)
 	_model.set_eyes_threat(threat)
 
 	var hv := Vector2(velocity.x, velocity.z)
 	_model.set_walk(hv.length(), delta)
+
+
+## Inclinaison du corps au télégraphe et à la frappe : réduite avec le
+## digger, c'est sa queue qui porte le geste.
+func _lean() -> float:
+	return lean_angle * (0.35 if _model != null else 1.0)
 
 
 func _set_state(next: State) -> void:
@@ -308,14 +316,14 @@ func _windup(delta: float) -> void:
 	_face(_strike_dir, delta)
 
 	# Il se penche en arrière en se tassant, comme pour prendre son élan
-	mesh.rotation.x = lean_angle * k
+	mesh.rotation.x = _lean() * k
 	mesh.scale = _base_scale * Vector3(1.0 + k * 0.12, 1.0 - k * 0.12, 1.0 + k * 0.12)
 
 	if _t >= windup_time:
 		mesh.scale = _base_scale
 		_hit_player = false
 		attack_box.monitoring = true
-		Sfx.play("beetle_snap", global_position)
+		Sfx.play("digger_strike" if _model != null else "beetle_snap", global_position)
 		_set_state(State.STRIKE)
 
 
@@ -328,7 +336,7 @@ func _strike(_delta: float) -> void:
 
 	# Bascule rapide vers l'avant : c'est le coup visible
 	var k: float = clampf(_t / strike_time, 0.0, 1.0)
-	mesh.rotation.x = lerpf(lean_angle, -lean_angle * 0.8, minf(k * 2.5, 1.0))
+	mesh.rotation.x = lerpf(_lean(), -_lean() * 0.8, minf(k * 2.5, 1.0))
 
 	_check_strike_hit()
 
@@ -347,7 +355,7 @@ func _recover(delta: float) -> void:
 
 	# Il se redresse lentement : la posture penchée signale qu'il est ouvert
 	var k: float = clampf(_t / recover_time, 0.0, 1.0)
-	mesh.rotation.x = lerpf(-lean_angle * 0.8, 0.0, k * k)
+	mesh.rotation.x = lerpf(-_lean() * 0.8, 0.0, k * k)
 
 	if _t >= recover_time:
 		mesh.rotation.x = 0.0
@@ -416,7 +424,7 @@ func _face(dir: Vector3, delta: float) -> void:
 func _start_windup() -> void:
 	_strike_dir = _dir_to_player()
 	_set_state(State.WINDUP)
-	Sfx.play("beetle_windup", global_position, -4.0)
+	Sfx.play("digger_windup" if _model != null else "beetle_windup", global_position, -4.0)
 
 	if _tele_tween != null and _tele_tween.is_running():
 		_tele_tween.kill()
@@ -514,7 +522,7 @@ func _flash() -> void:
 func _die(direction: Vector3) -> void:
 	if _hit_react != null:
 		_hit_react.stop()
-	Sfx.play("enemy_death", global_position)
+	Sfx.play("machine_death" if _model != null else "enemy_death", global_position)
 	_set_state(State.DEAD)
 	died.emit()
 	hurt_box.monitorable = false
@@ -563,7 +571,7 @@ func get_reaction() -> String:
 func stun(duration: float) -> void:
 	if state == State.DEAD:
 		return
-	Sfx.play("stun", global_position)
+	Sfx.play("machine_stun" if _model != null else "stun", global_position)
 
 	_stun_frame = Engine.get_physics_frames()
 

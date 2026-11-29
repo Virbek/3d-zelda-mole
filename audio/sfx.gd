@@ -33,6 +33,7 @@ var _pool_3d: Array[AudioStreamPlayer3D] = []
 var _pool_2d: Array[AudioStreamPlayer] = []
 var _last_played: Dictionary = {}
 var _loops: Array[Node] = []      ## boucles en cours, pour suivre le volume global
+var _quitting: bool = false      ## fermeture en cours : plus aucun nouveau son
 
 
 func _ready() -> void:
@@ -50,6 +51,8 @@ func _ready() -> void:
 		_pool_2d.append(p2)
 
 	_load_sounds()
+	# La croix de la fenêtre passe par quit_game() (voir _notification)
+	get_tree().auto_accept_quit = false
 
 
 ## Les sons vivent dans res://audio/sfx/. Le nom du fichier (sans extension)
@@ -111,7 +114,7 @@ func play_ui(key: String, volume_db: float = 0.0) -> void:
 
 ## Récupère le flux et applique la dédup. Renvoie null s'il faut ignorer.
 func _take(key: String) -> AudioStream:
-	if not sounds.has(key):
+	if _quitting or not sounds.has(key):
 		return null
 
 	var now: float = Time.get_ticks_msec() / 1000.0
@@ -145,7 +148,7 @@ func _free_2d() -> AudioStreamPlayer:
 ## double. positional = false pour un son d'interface ou d'ambiance.
 ## Renvoie le lecteur (à passer à stop_loop), ou null si le son n'existe pas.
 func attach_loop(key: String, parent: Node, volume_db: float = 0.0, positional: bool = true) -> Node:
-	if parent == null or not sounds.has(key):
+	if _quitting or parent == null or not sounds.has(key):
 		return null
 
 	var p: Node
@@ -173,6 +176,46 @@ func attach_loop(key: String, parent: Node, volume_db: float = 0.0, positional: 
 
 ## p en Variant : la boucle a pu mourir avec son parent, et un nœud libéré
 ## refuse d'entrer dans un paramètre typé Node.
+## Fermeture du jeu : on coupe tout ce qui joue encore. Sans ça, les lectures
+## en cours (boucles des ennemis, sons du réservoir) restent tenues par le
+## serveur audio quand leurs nœuds sont libérés, et Godot signale des fuites.
+func _exit_tree() -> void:
+	stop_all()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		quit_game()
+
+
+## Quitter le jeu proprement : on coupe les sons, on laisse au serveur audio
+## deux frames pour relâcher les lectures, puis on quitte. Un quit() direct
+## pendant qu'un son joue laisse des lectures orphelines (fuites à la sortie).
+## À appeler à la place de get_tree().quit().
+func quit_game() -> void:
+	if _quitting:
+		return
+	_quitting = true
+	stop_all()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	get_tree().quit()
+
+
+func stop_all() -> void:
+	for p in _pool_3d:
+		p.stop()
+		p.stream = null
+	for p in _pool_2d:
+		p.stop()
+		p.stream = null
+	for n: Variant in _loops:
+		if is_instance_valid(n):
+			n.call("stop")
+			n.set("stream", null)
+	_loops.clear()
+
+
 func stop_loop(p: Variant) -> void:
 	if p != null and is_instance_valid(p):
 		_loops.erase(p)

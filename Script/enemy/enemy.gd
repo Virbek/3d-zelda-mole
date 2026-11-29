@@ -138,6 +138,7 @@ var _stun_frame: int = -1             ## frame physique où l'étourdissement a 
 var _stun_base_y: float = 0.0
 var _saved_layers := Vector3i.ZERO    ## corps (calque, masque) et HurtBox (calque) pendant la saisie
 var _ball_hit_player: bool = false    ## le boulet s'est cassé sur le joueur, pas sous ses coups
+var _engine: Node = null    ## moteur du dozer au ralenti, en boucle
 
 var _mat: StandardMaterial3D
 var _base_color: Color
@@ -146,7 +147,7 @@ var _hit_react: HitReaction = null
 var _flash_tween: Tween
 var _tele_tween: Tween
 
-var _model: DungBeetleModel = null
+var _model: DozerModel = null
 var _ball: SandBall = null
 var _ball_shape: CollisionShape3D = null   ## le boulet bute contre les murs avec le bousier
 var _has_ball: bool = false
@@ -181,6 +182,7 @@ func _ready() -> void:
 		_stun_bar_home = stun_bar.position
 	if use_dung_beetle:
 		_setup_dung_beetle()
+		_engine = Sfx.attach_loop("dozer_engine", self, -12.0)
 	_last_pos = global_position
 
 
@@ -278,6 +280,8 @@ func _chase(delta: float) -> void:
 		if AttackToken.request(self):
 			_set_state(State.TELEGRAPH)
 			_start_telegraph()
+			if _model != null:
+				Sfx.play("dozer_rev", global_position, -3.0)
 			return
 		# Jeton pris : on tourne autour en attendant
 		_circle(delta, d)
@@ -588,9 +592,9 @@ func _has_clear_line_to_player() -> bool:
 # ---------------------------------------------------------------- BOUSIER
 
 func _setup_dung_beetle() -> void:
-	# Le bousier est rangé sous le mesh : il hérite du tassement du
+	# Le dozer est rangé sous le mesh : il hérite du tassement du
 	# télégraphe, des secousses et du vacillement d'étourdissement.
-	_model = DungBeetleModel.new()
+	_model = DozerModel.new()
 	mesh.add_child(_model)
 	_model.position.y = -_stun_base_y   # pattes au sol
 	_model.scale = Vector3.ONE * beetle_scale
@@ -601,9 +605,9 @@ func _setup_dung_beetle() -> void:
 	_ball = SandBall.new()
 	_ball.name = "SandBall"
 	_ball.radius = ball_radius
-	# Collé aux pattes avant (bout de la pelle ≈ 0,9 m devant, à l'échelle 1),
-	# en mordant un peu dedans : il le tient, il ne le pousse pas à distance.
-	_ball.position = Vector3(0.0, ball_radius, -(0.85 * beetle_scale + ball_radius * 0.85))
+	# Collé à la lame (dents ≈ 1 m devant, à l'échelle 1), en mordant un peu
+	# dedans : il le tient, il ne le pousse pas à distance.
+	_ball.position = Vector3(0.0, ball_radius, -(0.98 * beetle_scale + ball_radius * 0.85))
 	add_child(_ball)
 	_ball.broken.connect(_on_ball_broken)
 
@@ -811,7 +815,9 @@ func _flash() -> void:
 func _die(direction: Vector3) -> void:
 	if _hit_react != null:
 		_hit_react.stop()
-	Sfx.play("enemy_death", global_position)
+	Sfx.play("machine_death" if _model != null else "enemy_death", global_position)
+	Sfx.stop_loop(_engine)
+	_engine = null
 	_set_state(State.DEAD)
 	died.emit()
 	if _ball != null and _has_ball:
@@ -867,7 +873,7 @@ func get_reaction() -> String:
 func stun(duration: float) -> void:
 	if state == State.DEAD or state == State.GRABBED:
 		return
-	Sfx.play("stun", global_position)
+	Sfx.play("machine_stun" if _model != null else "stun", global_position)
 
 	_stun_frame = Engine.get_physics_frames()
 

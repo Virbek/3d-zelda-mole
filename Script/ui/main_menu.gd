@@ -53,7 +53,7 @@ func _on_play() -> void:
 func _on_quit() -> void:
 	if _leaving:
 		return
-	get_tree().quit()
+	Sfx.quit_game()   # coupe les sons avant de quitter
 
 
 # ---------------------------------------------------------------- INTERFACE

@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://du8at4tm0vb2f"
-path="res://.godot/imported/hornet.glb-0efdc7f3c19f3c5010d68b0d5f5db883.scn"
+uid="uid://dv55ipthpd188"
+path="res://.godot/imported/machines.glb-944e9bc16c2209d5c7f5feb4e102548e.scn"
 
 [deps]
 
-source_file="res://Asset/Model/Enemy/hornet.glb"
-dest_files=["res://.godot/imported/hornet.glb-0efdc7f3c19f3c5010d68b0d5f5db883.scn"]
+source_file="res://Asset/Model/Enemy/machines.glb"
+dest_files=["res://.godot/imported/machines.glb-944e9bc16c2209d5c7f5feb4e102548e.scn"]
 
 [params]
 

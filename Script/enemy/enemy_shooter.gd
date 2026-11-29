@@ -104,7 +104,7 @@ var state: State = State.IDLE
 var health: int
 
 var _t: float = 0.0
-var _buzz: Node = null    ## bourdonnement d'ailes en boucle
+var _buzz: Node = null    ## rotor du drone (ou ailes du frelon) en boucle
 var _cooldown: float = 0.0
 var _knockback := Vector3.ZERO
 var _strafe_dir: float = 1.0
@@ -124,7 +124,7 @@ var _stun_base_y: float = 0.0
 
 ## Apparence du frelon-perceur (null si désactivée : on garde la capsule)
 @export var use_hornet_model: bool = true
-var _model: HornetModel = null
+var _model: DroneModel = null
 var _close_shot: bool = false   ## la visée en cours est un tir à bout portant
 
 
@@ -136,7 +136,7 @@ func _ready() -> void:
 		return
 	add_to_group("enemy")
 	health = max_health
-	_buzz = Sfx.attach_loop("hornet_buzz", self, -10.0)
+	_buzz = Sfx.attach_loop("drone_rotor" if use_hornet_model else "hornet_buzz", self, -10.0)
 	_base_scale = mesh.scale
 	_hit_react = HitReaction.attach(mesh)
 	_stun_base_y = mesh.position.y
@@ -144,10 +144,10 @@ func _ready() -> void:
 	mesh.material_override = _mat
 	_base_color = _mat.albedo_color
 
-	# Le frelon est rangé sous le mesh : il hérite de l'étirement de visée,
+	# Le drone est rangé sous le mesh : il hérite de l'étirement de visée,
 	# du vacillement d'étourdissement et de l'écrasement à la mort.
 	if use_hornet_model:
-		_model = HornetModel.new()
+		_model = DroneModel.new()
 		mesh.add_child(_model)
 		_model.position.y = -_stun_base_y   # repère au sol
 		mesh.mesh = null
@@ -196,24 +196,27 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 
 
-## Visuel uniquement : abdomen qui se recourbe pour viser, rayures qui
-## s'allument, ailes et flottement.
+## Visuel uniquement : élan de la caisse, yeux qui s'allument, rotor et
+## flottement. La caisse lancée reparaît entre les pinces au rechargement.
 func _process(delta: float) -> void:
 	if _model == null:
 		return
 	_model.set_tint(_mat.albedo_color, _base_color)
-	var curl: float = 0.0
+	var aim: float = 0.0
 	var threat: float = 0.0
 	match state:
 		State.AIM:
-			curl = clampf(_t / maxf(_aim_duration() * 0.7, 0.01), 0.0, 1.0)
+			aim = clampf(_t / maxf(_aim_duration() * 0.7, 0.01), 0.0, 1.0)
 			threat = clampf(_t / maxf(_aim_duration(), 0.01), 0.0, 1.0)
 		State.SHOOT:
-			curl = 1.0
+			aim = 1.0
 			threat = 1.0
 		State.RECOVER:
-			curl = 1.0 - clampf(_t / maxf(shoot_recover, 0.01), 0.0, 1.0)
-	_model.set_curl(curl)
+			aim = 1.0 - clampf(_t / maxf(shoot_recover, 0.01), 0.0, 1.0)
+	_model.set_aim(aim)
+	# Pinces vides juste après le lancer, nouvelle caisse en fin de recharge
+	var reload: float = 1.0 - clampf((_cooldown - 0.2) / maxf(shoot_cooldown * 0.5, 0.01), 0.0, 1.0)
+	_model.set_load(reload if _cooldown > 0.0 else 1.0)
 	_model.set_threat(threat)
 	_model.fly(Vector2(velocity.x, velocity.z).length(), delta)
 
@@ -377,12 +380,16 @@ func _shoot() -> void:
 		var p: Area3D = projectile_scene.instantiate()
 		var dir: Vector3 = _aim_direction()
 
+		# Avec le drone, c'est la caisse portée par ses pinces qui part
+		p.set("crate", _model != null)
 		get_tree().current_scene.add_child(p)
 		p.global_position = global_position + dir * muzzle_offset + Vector3.UP * muzzle_height
+		if _model != null:
+			p.global_position = _model.crate_position() + dir * 0.3
 		p.direction = dir
 		p.speed = projectile_speed
 		p.shooter = self
-		Sfx.play("hornet_shoot", global_position)
+		Sfx.play("drone_throw" if _model != null else "hornet_shoot", global_position)
 
 	_cooldown = shoot_cooldown
 	_set_state(State.RECOVER)
@@ -559,7 +566,7 @@ func _flash() -> void:
 func _die(direction: Vector3) -> void:
 	if _hit_react != null:
 		_hit_react.stop()
-	Sfx.play("enemy_death", global_position)
+	Sfx.play("machine_death" if _model != null else "enemy_death", global_position)
 	Sfx.stop_loop(_buzz)
 	_buzz = null
 	_set_state(State.DEAD)
@@ -606,7 +613,7 @@ func get_reaction() -> String:
 func stun(duration: float) -> void:
 	if state == State.DEAD:
 		return
-	Sfx.play("stun", global_position)
+	Sfx.play("machine_stun" if _model != null else "stun", global_position)
 
 	_stun_frame = Engine.get_physics_frames()
 

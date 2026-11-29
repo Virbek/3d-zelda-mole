@@ -21,7 +21,7 @@ const CHITIN := Color("#2f3a2a")        ## carapace vert-noir
 const CHITIN_LIGHT := Color("#4c5e3e")  ## reflets des élytres
 const CHITIN_DARK := Color("#1c2219")   ## dessous, pattes
 const SHOVEL := Color("#5a4a2c")        ## bord de la pelle, terreux
-const EYE := Color("#d9a441")           ## ambre
+const EYE := Color("#ffb84a")           ## ambre
 
 @export var outline_width: float = 0.012
 @export var tint_strength: float = 0.7
@@ -96,7 +96,41 @@ func set_eyes_threat(k: float) -> void:
 
 # ---------------------------------------------------------------- CONSTRUCTION
 
+## Insecte Blender (art_src/blender/insects.py -> insects.glb, nœud « Dung »)
+## ou ancienne construction en primitives.
+@export var use_model: bool = true
+const MODEL: PackedScene = preload("res://Asset/Model/Enemy/insects.glb")
+const MODEL_COLORS: Dictionary = {
+	"dung": Color("#2f4428"), "dung_dark": Color("#18231a"), "dung_light": Color("#6b8c4f"),
+}
+
+
 func _build() -> void:
+	if use_model:
+		_build_model()
+	else:
+		_build_primitives()
+
+
+func _build_model() -> void:
+	# Même charnière que la version en primitives : set_push bascule tout le
+	# corps autour des pattes avant
+	_body_pivot = Node3D.new()
+	_body_pivot.position = Vector3(0.0, 0.3, -0.35)
+	add_child(_body_pivot)
+	var part: Node3D = ModelSkin.extract(MODEL, "Dung")
+	part.position = -_body_pivot.position
+	_body_pivot.add_child(part)
+	_eye_mat = ToonBuilder.glow_material(EYE)
+	ModelSkin.apply_tinted(part, MODEL_COLORS, {"eye": _eye_mat}, outline_width, _tinted)
+	for i in 6:
+		var leg := part.find_child("DungLeg_%d" % i, true, false) as Node3D
+		_legs.append(leg)
+		if i < 2:
+			_front_legs.append(leg)
+
+
+func _build_primitives() -> void:
 	var B := ToonBuilder
 
 	_body_pivot = Node3D.new()

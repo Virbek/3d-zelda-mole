@@ -105,4 +105,4 @@ func _on_retry_pressed() -> void:
 
 
 func _on_quit_pressed() -> void:
-	get_tree().quit()
+	Sfx.quit_game()   # coupe les sons avant de quitter

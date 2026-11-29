@@ -65,12 +65,41 @@ func set_tint(current: Color, base: Color) -> void:
 
 func set_eyes_threat(k: float) -> void:
 	if _eye_mat != null:
-		_eye_mat.albedo_color = ToonBuilder.SCREEN.lerp(ToonBuilder.THREAT, clampf(k, 0.0, 1.0))
+		_eye_mat.albedo_color = (EYE if use_model else ToonBuilder.SCREEN).lerp(ToonBuilder.THREAT, clampf(k, 0.0, 1.0))
 
 
 # ---------------------------------------------------------------- CONSTRUCTION
 
+## Insecte Blender (art_src/blender/insects.py -> insects.glb, nœud « Stag »)
+## ou ancienne construction en primitives.
+@export var use_model: bool = true
+const MODEL: PackedScene = preload("res://Asset/Model/Enemy/insects.glb")
+const EYE := Color("#ffb84a")   ## yeux-traits ambre (insecte vivant)
+const MODEL_COLORS: Dictionary = {
+	"stag": Color("#6a2e1c"), "stag_dark": Color("#33160d"), "stag_light": Color("#a35a34"),
+}
+
+
 func _build() -> void:
+	if use_model:
+		_build_model()
+	else:
+		_build_primitives()
+
+
+func _build_model() -> void:
+	var part: Node3D = ModelSkin.extract(MODEL, "Stag")
+	add_child(part)
+	_eye_mat = ToonBuilder.glow_material(EYE)
+	ModelSkin.apply_tinted(part, MODEL_COLORS, {"eye": _eye_mat}, outline_width, _tinted)
+	for s: String in ["L", "R"]:
+		_pincers.append(part.find_child("Pincer_" + s, true, false) as Node3D)
+	for i in 6:
+		_legs.append(part.find_child("Leg_%d" % i, true, false) as Node3D)
+	set_pincers(0.0)
+
+
+func _build_primitives() -> void:
 	var B := ToonBuilder
 
 	# --- Abdomen / élytres : le gros volume rouillé ---

@@ -332,12 +332,14 @@ func _spawn(scene: PackedScene, pos: Vector3) -> void:
 ## pendant l'annonce (mort du joueur) : l'ennemi ne doit alors pas apparaître.
 func _telegraph_spawn(world_pos: Vector3, radius: float) -> bool:
 	var token: int = _spawn_token
-	var marker := SpawnMarker.new()
-	add_child(marker)
-	marker.global_position = Vector3(world_pos.x, global_position.y, world_pos.z)
-	marker.play(spawn_telegraph_time, radius)
+	# Le sable frémit là où l'ennemi va sortir (même effet que les salles du donjon)
+	var local_pos: Vector3 = to_local(Vector3(world_pos.x, global_position.y, world_pos.z))
+	SpawnFx.ground_rumble(self, local_pos, spawn_telegraph_time, radius)
 	await get_tree().create_timer(spawn_telegraph_time, false).timeout
-	return token == _spawn_token
+	if token != _spawn_token:
+		return false
+	SpawnFx.sand_burst(self, local_pos, radius)
+	return true
 
 
 ## Ralenti + secousse sur le dernier ennemi d'une vague : marque la fin du combat.

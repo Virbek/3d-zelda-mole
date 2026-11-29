@@ -45,6 +45,24 @@ Pour un rendu plus toon : ajoute `slightly exaggerated, punchy, stylized`.
 
 ## 3. Ennemis
 
+Les trois ennemis de base sont des **machines** (digger, drone, dozer). Leurs sons actuels sont
+synthétisés par `audio/gen_machine_sfx.py` : provisoires, à remplacer par des versions ElevenLabs
+du même nom (dépose le fichier, il écrase le son de synthèse).
+
+| Fichier | Où | Prompt |
+|---|---|---|
+| `digger_windup.wav` | digger : la queue-pioche s'arme | `Rusty hydraulic arm cocking back, pressure building, rising servo whine with ratcheting metal clicks` |
+| `digger_strike.wav` | digger : la pioche s'abat | `Huge steel pickaxe slamming into sandy ground, fast air swoosh then heavy earth thud with a ringing metal clang` |
+| `drone_rotor.wav` *(boucle)* | drone en vol | `Small rusty scrap drone hovering, chopping rotor blades and whiny electric motor, seamless loop` |
+| `drone_throw.wav` | drone : lâche sa caisse | `Mechanical claw releasing a wooden crate, sharp metal clack and short servo whir, crate tumbling through the air whoosh` |
+| `crate_smash.wav` | la caisse lancée touche | `Wooden crate smashing apart on impact, splintering planks crack, dull thud, small debris scattering` |
+| `dozer_engine.wav` *(boucle)* | dozer au ralenti | `Old rusty diesel bulldozer engine idling, rhythmic low chugging, rattling loose metal panels, seamless loop` |
+| `dozer_rev.wav` | dozer : annonce de la charge | `Old diesel bulldozer engine revving up aggressively, rising chug and roar, rattling metal, exhaust burst` |
+| `machine_stun.wav` | machine étourdie | `Small robot short-circuiting, electric sparks crackling, sputtering motor and a wobbly spring boing` |
+| `machine_death.wav` | machine détruite | `Small scrap robot breaking down, motor powering down with a falling whine, metal parts clattering, heavy clunk, last sparks` |
+
+Anciens sons d'insectes (encore utilisés par le bomber, ou si un modèle de machine est désactivé) :
+
 | Fichier | Prompt |
 |---|---|
 | `beetle_windup.wav` | `Giant stag beetle opening its mandibles, chitin creaking and clicking, threatening hiss` |
