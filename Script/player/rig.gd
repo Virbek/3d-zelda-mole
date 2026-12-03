@@ -1,4 +1,5 @@
 extends Node3D
+class_name PlayerRig
 
 ## Rig procédural style Rayman : pieds/mains détachés, corps tiré par un ressort.
 ## Les nœuds Body, FootL, FootR, HandL, HandR sont mis en top_level : ils vivent
@@ -407,12 +408,8 @@ var _trail_r: FistTrail = null
 @export var tether_attack_bow: float = 0.35
 @export var tether_bow_in: float = 14.0     ## vitesse d'apparition de l'arc
 @export var tether_bow_out: float = 5.0     ## vitesse de retour à un fil tendu
-var _tethers: EnergyTethers = null
-var _bow_k: float = 0.0                       ## 0 tendu → 1 arc plein (lissé)
-var _bow_dir: Array[Vector3] = [Vector3.UP, Vector3.UP]   ## sens de l'arc par poing
-var _bow_prev: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
-## Par pied : [botte, Foot, cap actuel, cap au début du pas, était en l'air]
-var _boots: Array = []
+var _tethers: RigTethers = null   ## filaments électriques (voir rig_tethers.gd)
+var _boots: RigBoots = null       ## bottes mécaniques (voir rig_boots.gd)
 ## [gantelet, côté, direction actuelle des jointures, roulis actuel en degrés]
 var _gauntlets: Array = []
 var _glow_mat: StandardMaterial3D = null
@@ -476,13 +473,13 @@ func _ready() -> void:
 	if use_gauntlets:
 		_attach_gauntlets()
 	if use_boots:
-		_attach_boots()
+		_boots = RigBoots.attach(_feet, player.rotation.y, boot_scale, gauntlet_outline)
 	if use_mole_model:
 		_attach_mole_model()
 	elif use_outfit:
 		body.add_child(MoleOutfit.create(gauntlet_outline))
 	if use_tethers:
-		_attach_tethers()
+		_tethers = RigTethers.attach(self, body, _gauntlets, _boots, shoulder_anchor, use_mole_model)
 
 
 func _physics_process(delta: float) -> void:
@@ -506,8 +503,10 @@ func _physics_process(delta: float) -> void:
 	_update_hands(delta)
 	_update_gauntlets(delta)
 	_update_trails()
-	_update_boots(delta)
-	_update_tether_bow(delta)
+	if _boots != null:
+		_boots.update(player.rotation.y, boot_toe_lift, boot_turn_limit, delta)
+	if _tethers != null:
+		_tethers.update_bow(_is_attacking(), tether_attack_bow, tether_bow_in, tether_bow_out, delta)
 	if watchdog_enabled:
 		_watchdog(delta)
 
@@ -569,7 +568,7 @@ func _snap_upper_body() -> void:
 func ragdoll() -> void:
 	_ragdoll = true
 	if _tethers != null:
-		_tethers.visible = false   # les membres tombent chacun de leur côté
+		_tethers.node.visible = false   # les membres tombent chacun de leur côté
 	_ragdoll_vel.clear()
 	for n in [body, foot_l, foot_r, hand_l, hand_r]:
 		_ragdoll_vel[n] = Vector3.ZERO
@@ -1239,35 +1238,6 @@ func _clear_charge_glow() -> void:
 		m.scale = _glow_base_scale
 
 
-## Filaments électriques : épaules → poignets des gantelets, hanches →
-## chevilles des bottes (ou centre des mains / pieds sans équipement).
-## Points d'ancrage du corps exprimés dans le repère Body (avant -Z).
-func _attach_tethers() -> void:
-	_tethers = EnergyTethers.new()
-	_tethers.name = "Tethers"
-	# Redessinés même jeu en pause : pendant un coffre, le corps et les
-	# poings bougent (tweens en pause) ; figés, les fils restaient en arrière
-	_tethers.process_mode = Node.PROCESS_MODE_ALWAYS
-	add_child(_tethers)
-	for entry in _gauntlets:
-		var g: Node3D = entry[0]
-		var side: float = entry[1]
-		var shoulder := Vector3(shoulder_anchor.x * side, shoulder_anchor.y, shoulder_anchor.z)
-		_tethers.add_link(
-			func() -> Vector3: return body.global_transform * shoulder,
-			func() -> Vector3: return g.global_transform * (g as Gauntlet).cuff_anchor()   # manchette
-		)
-	for entry in _boots:
-		var b: Node3D = entry[0]
-		var f: Foot = entry[1]
-		# Hanche : sous le corps (plus bas, le fil ressortait entre les bottes)
-		var hip := Vector3(0.16 * f.side, -0.62 if use_mole_model else -0.85, 0.0)
-		_tethers.add_link(
-			func() -> Vector3: return body.global_transform * hip,
-			func() -> Vector3: return b.global_transform * (b as MechBoot).ankle_anchor()   # cheville
-		)
-
-
 ## Remplace l'ancien modèle (Mole2.fbx, instancié dans la scène) par la taupe
 ## Blender. L'ancien est seulement masqué : la scène n'est pas modifiée.
 func _attach_mole_model() -> void:
@@ -1277,58 +1247,12 @@ func _attach_mole_model() -> void:
 	body.add_child(MoleModel.create(gauntlet_outline))
 
 
-## Pose une botte sur chaque pied, rangée sous la sphère d'origine (dont on
-## retire juste le maillage), comme les gantelets.
-func _attach_boots() -> void:
-	for f in _feet:
-		var foot: Foot = f
-		var b := MechBoot.create(foot.side, gauntlet_outline)
-		var holder: Node3D = foot.node
-		for c in foot.node.get_children():
-			if c is MeshInstance3D:
-				holder = c
-				(c as MeshInstance3D).mesh = null
-				break
-		holder.add_child(b)
-		var sc: Vector3 = holder.scale
-		b.scale = Vector3(1.0 / maxf(sc.x, 0.001), 1.0 / maxf(sc.y, 0.001), 1.0 / maxf(sc.z, 0.001)) * boot_scale
-		# La sphère est centrée sur le point de contact : la semelle s'y pose
-		b.position = Vector3.ZERO
-		_boots.append([b, foot, player.rotation.y, player.rotation.y, false])
-
-
-## Un pied posé garde son cap (il ne glisse pas au sol). Pendant un pas, la
-## botte pivote vers la direction du joueur, relève la pointe au décollage et
-## la rabat à l'atterrissage.
-func _update_boots(delta: float) -> void:
-	var target_yaw: float = player.rotation.y
-	for entry in _boots:
-		var b: MechBoot = entry[0]
-		var foot: Foot = entry[1]
-		var yaw: float = entry[2]
-		var pitch: float = 0.0
-
-		if foot.stepping:
-			if not entry[4]:
-				entry[3] = yaw          # début du pas : on mémorise le cap de départ
-			var k: float = smoothstep(0.0, 1.0, foot.t)
-			yaw = lerp_angle(entry[3], target_yaw, k)
-			pitch = sin(foot.t * TAU) * deg_to_rad(boot_toe_lift)
-		elif absf(angle_difference(yaw, target_yaw)) > deg_to_rad(boot_turn_limit):
-			# Le joueur a tourné sans faire de pas : le pied pivote sur place
-			yaw = lerp_angle(yaw, target_yaw, 1.0 - exp(-10.0 * delta))
-
-		entry[2] = yaw
-		entry[4] = foot.stepping
-		b.rotation = Vector3(pitch, yaw, 0.0)
-
-
 ## Oriente les jointures : vers le sol au repos (bras ballants), vers l'ennemi
 ## pendant un coup, pour que ce soient bien les doigts qui frappent.
 func _update_gauntlets(delta: float) -> void:
 	if _gauntlets.is_empty():
 		return
-	var attacking: bool = _atk_kind != 0 or _punching or _spinning or _charging
+	var attacking: bool = _is_attacking()
 	var rate: float = gauntlet_aim_speed if attacking else gauntlet_rest_speed
 	var k: float = 1.0 - exp(-rate * delta)
 	var fwd: Vector3 = -player.global_transform.basis.z
@@ -1361,8 +1285,8 @@ func _update_gauntlets(delta: float) -> void:
 		elif move_k > 0.0:
 			# En marche : les poings passent à l'horizontale, jointures vers
 			# l'arrière (ils traînent derrière le mouvement)
-			want = _slerp_dir(Vector3.DOWN, -move_dir, move_k)
-		cur = _slerp_dir(cur, want, k)
+			want = slerp_dir(Vector3.DOWN, -move_dir, move_k)
+		cur = slerp_dir(cur, want, k)
 		entry[2] = cur
 
 		# Roulis : pouce en haut pour frapper, en bas en marche (transition douce)
@@ -1446,8 +1370,14 @@ func _gauntlet_attack_dir(hand_pos: Vector3, fwd: Vector3, target) -> Vector3:
 	return d.normalized()
 
 
+## Vrai pendant un geste d'attaque (combo, poing chargé, toupie, charge) :
+## les gantelets visent et les filaments se courbent.
+func _is_attacking() -> bool:
+	return _atk_kind != 0 or _punching or _spinning or _charging
+
+
 ## Interpolation de direction sans passer par un vecteur nul.
-func _slerp_dir(from: Vector3, to: Vector3, k: float) -> Vector3:
+static func slerp_dir(from: Vector3, to: Vector3, k: float) -> Vector3:
 	if from.length() < 0.01:
 		return to
 	var a: Vector3 = from.normalized()
@@ -1498,38 +1428,6 @@ func _keep_above_floor(h: Hand) -> void:
 		h.pos.y = min_y
 		if h.vel.y < 0.0:
 			h.vel.y = 0.0
-
-
-## Courbe les filaments des poings pendant un coup. L'arc se creuse à
-## l'opposé du déplacement du poing : le câble « traîne » derrière lui.
-## Les filaments 0 et 1 sont ceux des gantelets (gauche, droit), dans
-## l'ordre de _attach_tethers.
-func _update_tether_bow(delta: float) -> void:
-	if _tethers == null or _gauntlets.is_empty() or delta <= 0.0:
-		return
-	var attacking: bool = _atk_kind != 0 or _punching or _spinning or _charging
-	var rate: float = tether_bow_in if attacking else tether_bow_out
-	_bow_k = lerpf(_bow_k, 1.0 if attacking else 0.0, 1.0 - exp(-rate * delta))
-
-	for i in mini(_gauntlets.size(), 2):
-		var g: Node3D = _gauntlets[i][0]
-		var side: float = _gauntlets[i][1]
-		var a: Vector3 = body.global_transform * Vector3(shoulder_anchor.x * side, shoulder_anchor.y, shoulder_anchor.z)
-		var b: Vector3 = g.global_transform * Vector3(0.0, 0.0, 0.2)
-		var rope: Vector3 = b - a
-		var length: float = rope.length()
-
-		# Vitesse du poing, sans sa part le long du fil : seule la part
-		# transversale plie le câble.
-		var vel: Vector3 = (b - _bow_prev[i]) / delta if _bow_prev[i] != Vector3.ZERO else Vector3.ZERO
-		_bow_prev[i] = b
-		if length > 0.01:
-			var axis: Vector3 = rope / length
-			vel -= axis * vel.dot(axis)
-		if vel.length() > 0.5:
-			_bow_dir[i] = _slerp_dir(_bow_dir[i], -vel.normalized(), 1.0 - exp(-12.0 * delta))
-
-		_tethers.set_bow(i, _bow_dir[i] * length * tether_attack_bow * _bow_k)
 
 
 ## Point d'accroche du fil d'une main, en coordonnées monde.
@@ -2302,11 +2200,8 @@ func pose_begin() -> void:
 ## Fils droits : l'arc d'un coup en cours ne doit pas rester figé pendant
 ## une pose (le rig ne le met plus à jour).
 func _reset_tether_bows() -> void:
-	_bow_k = 0.0
-	for i in 2:
-		_bow_prev[i] = Vector3.ZERO
-		if _tethers != null:
-			_tethers.set_bow(i, Vector3.ZERO)
+	if _tethers != null:
+		_tethers.reset_bows()
 
 
 ## Oriente les gantelets : doigts (-Z) vers fingers, dos de la main (+Y) vers
