@@ -2,7 +2,8 @@ extends CharacterBody3D
 class_name EnemyBase
 
 ## Socle commun des ennemis « ordinaires » : le chargeur (enemy.gd), le
-## corps à corps (enemy_melee.gd) et le tireur (enemy_shooter.gd).
+## corps à corps (enemy_melee.gd), le tireur (enemy_shooter.gd) et le
+## kamikaze (enemy_bomber.gd). Le boss garde son propre script.
 ##
 ## Ce qui vit ici est identique pour tous :
 ##   - vie, recul, clignotement rouge, mort (projeté puis écrasé)
@@ -33,6 +34,7 @@ enum State {
 	RECOVER,
 	FLEE,         ## chargeur sans boulet : prend de la distance
 	BUILD,        ## chargeur : façonne un nouveau boulet
+	PRIMED,       ## kamikaze : amorcé, il se gonfle avant d'exploser
 	HURT,
 	STUNNED,
 	GRABBED,      ## tenu par le joueur : c'est Combat qui le déplace
