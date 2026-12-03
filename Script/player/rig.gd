@@ -395,6 +395,10 @@ var _punch_hit: bool = false       ## le poing a buté : il ne repart pas en ava
 var _tethers: RigTethers = null   ## filaments électriques (voir rig_tethers.gd)
 var _boots: RigBoots = null       ## bottes mécaniques (voir rig_boots.gd)
 var _gauntlets: RigGauntlets = null   ## gantelets mécaniques (voir rig_gauntlets.gd)
+## Lecture seule, pour les modules du rig (poses).
+var gauntlets: RigGauntlets:
+	get:
+		return _gauntlets
 var _glow_mat: StandardMaterial3D = null
 var _glow_tween: Tween = null
 var _glow_base_scale := Vector3.ZERO
@@ -412,7 +416,7 @@ var _return_from := [Vector3.ZERO, Vector3.ZERO]
 @export var present_item_height: float = 0.3     ## centre de l'objet au-dessus de la paume
 @export var present_item_scale: float = 0.65     ## taille de l'objet tenu (la clé fait 0,7 m)
 var _presenting: bool = false
-var _present_item: Node3D = null
+var _poses: RigPoses = null   ## poses scriptées (voir rig_poses.gd)
 
 ## Impact
 var _impact_t: float = 0.0
@@ -453,6 +457,7 @@ func _ready() -> void:
 		_attach_mole_model()
 	elif use_outfit:
 		body.add_child(MoleOutfit.create(gauntlet_outline))
+	_poses = RigPoses.new(self)
 	if use_tethers:
 		_tethers = RigTethers.attach(self, body, _gauntlets, _boots, shoulder_anchor, use_mole_model)
 
@@ -523,7 +528,7 @@ func _watchdog(delta: float) -> void:
 func snap_to_player() -> void:
 	_legs.snap()
 	_snap_upper_body()
-	_reset_tether_bows()
+	reset_tether_bows()
 
 
 ## Remet buste et mains à leur place de repos, vitesses à zéro.
@@ -1174,7 +1179,7 @@ func set_charge_progress(k: float) -> void:
 
 func end_charge() -> void:
 	_charging = false
-	_clear_charge_glow()
+	clear_charge_glow()
 
 
 ## Appelé par Combat.gd quand la charge atteint son maximum : un flash blanc
@@ -1203,7 +1208,7 @@ func charge_full_flash() -> void:
 		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
-func _clear_charge_glow() -> void:
+func clear_charge_glow() -> void:
 	if _glow_tween != null and _glow_tween.is_running():
 		_glow_tween.kill()
 	var m := _hand_r_mesh()
@@ -1818,180 +1823,66 @@ func _update_hands(delta: float) -> void:
 		h.node.rotation = body.rotation
 
 
-# ---------------------------------------------------------------- OBJET OBTENU
-
-## Lève la main droite au-dessus de la tête, ouverte, paume vers le ciel,
-## cambre le buste et fait flotter `item` au creux de la paume. Les tweens
-## tournent même jeu en pause : le coffre fige le monde pendant la
-## présentation. Le rig ne simule plus rien jusqu'à end_present().
-func present_item(item: Node3D) -> Tween:
-	_presenting = true
-	_clear_charge_glow()
-	var yaw := Basis(Vector3.UP, player.rotation.y)
-	var fwd: Vector3 = yaw * Vector3.FORWARD
-	var center: Vector3 = body.global_position
-	var fist_r: Vector3 = center + yaw * Vector3(0.12, present_fist_height, -0.05)
-	var fist_l: Vector3 = center + yaw * Vector3(-0.5, -0.1, 0.05)
-
-	# Paume vers le ciel : le dessous du gantelet (-Y) regarde en haut, les
-	# doigts (-Z) pointent vers l'avant et un peu vers l'extérieur.
-	var fingers: Vector3 = (fwd + yaw * Vector3.RIGHT * 0.35).normalized()
-	var palm_basis := Basis.looking_at(fingers, Vector3.DOWN)
-	var palm_center: Vector3 = fist_r
-	var g_r: Gauntlet = _gauntlets.right if _gauntlets != null else null
-	if g_r != null:
-		g_r.set_open(true)
-		var parent_rot: Basis = (g_r.get_parent() as Node3D).global_basis.orthonormalized()
-		var local_q: Quaternion = (parent_rot.inverse() * palm_basis).get_rotation_quaternion()
-		palm_center = fist_r + palm_basis * (Vector3(0.0, -0.12, -0.1) * gauntlet_scale)
-		var gt := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
-		gt.tween_property(g_r, "quaternion", local_q, 0.25)
-		_gauntlets.set_aim(g_r, fingers)   # reprise douce au retour
-	var item_pos: Vector3 = palm_center + Vector3.UP * present_item_height
-
-	_present_item = item
-	add_child(item)
-	item.top_level = true
-	item.global_position = palm_center
-	item.scale = Vector3.ONE * 0.01
-
-	var t := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_parallel(true)
-	t.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	t.tween_property(hand_r, "global_position", fist_r, 0.3)
-	t.tween_property(hand_l, "global_position", fist_l, 0.3)
-	t.tween_property(body, "global_position", center + Vector3.UP * 0.06, 0.3)
-	t.tween_property(body, "rotation", Vector3(deg_to_rad(present_lean_degrees), player.rotation.y, 0.0), 0.3)
-	# L'objet jaillit de la paume un peu après le bras
-	t.tween_property(item, "global_position", item_pos, 0.35).set_delay(0.15)
-	t.tween_property(item, "scale", Vector3.ONE * present_item_scale, 0.35).set_delay(0.15)
-	# Rotation lente + léger flottement ; les tweens vivent et meurent avec lui
-	var spin := item.create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_loops()
-	spin.tween_property(item, "rotation:y", TAU, 3.0).as_relative()
-	var bob := item.create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_loops()
-	bob.tween_interval(0.5)
-	bob.tween_property(item, "global_position:y", item_pos.y + 0.05, 0.8).set_trans(Tween.TRANS_SINE)
-	bob.tween_property(item, "global_position:y", item_pos.y, 0.8).set_trans(Tween.TRANS_SINE)
-	return t
-
-
 # ---------------------------------------------------------------- POSES SCRIPTÉES
+# Voir rig_poses.gd (RigPoses). Les points d'entrée restent sur le rig : le
+# coffre et le socle de relique les appellent ici.
 
-## Le rig cesse de simuler : corps et mains sont placés par pose_* /
-## place_hands (coffre). Se termine par end_present(), comme present_item.
+## Lève l'objet dans la main droite, paume au ciel. Voir RigPoses.
+func present_item(item: Node3D) -> Tween:
+	return _poses.present_item(item)
+
+
+## Lève l'objet à deux mains depuis `from` (fond du coffre). Voir RigPoses.
+func present_item_two_hands(item: Node3D, from: Vector3) -> Tween:
+	return _poses.present_item_two_hands(item, from)
+
+
+## Fin de la présentation : le rig reprend la main. Voir RigPoses.
+func end_present() -> Tween:
+	return _poses.end_present()
+
+
+## Le rig cesse de simuler pour une suite de poses (coffre). Voir RigPoses.
 func pose_begin() -> void:
-	_presenting = true
-	_clear_charge_glow()
-	_reset_tether_bows()
-	if _gauntlets != null:
-		_gauntlets.set_open(true)
-
-
-## Fils droits : l'arc d'un coup en cours ne doit pas rester figé pendant
-## une pose (le rig ne le met plus à jour).
-func _reset_tether_bows() -> void:
-	if _tethers != null:
-		_tethers.reset_bows()
+	_poses.pose_begin()
 
 
 ## Place les poings directement (suivi d'un objet animé, ex. couvercle).
 func place_hands(left: Vector3, right: Vector3) -> void:
-	hand_l.global_position = left
-	hand_r.global_position = right
+	_poses.place_hands(left, right)
 
 
-## Buste penché (degrés, + = en avant), abaissé de drop et avancé de forward.
+## Buste penché (degrés, + = en avant), abaissé et avancé. Voir RigPoses.
 func pose_body(lean_forward_deg: float, drop: float, forward: float, time: float) -> Tween:
-	var fwd: Vector3 = -player.global_transform.basis.z
-	fwd.y = 0.0
-	fwd = fwd.normalized()
-	var pos: Vector3 = player.global_position + Vector3.UP * (body_height - drop) + fwd * forward
-	var t := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_parallel(true)
-	t.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	t.tween_property(body, "global_position", pos, time)
-	# +X = haut du corps vers l'arrière : pencher en avant = rotation négative
-	t.tween_property(body, "rotation", Vector3(-deg_to_rad(lean_forward_deg), player.rotation.y, 0.0), time)
-	return t
+	return _poses.pose_body(lean_forward_deg, drop, forward, time)
 
 
-## Poings vers left / right, et buste dans la pose donnée, en time secondes.
-## look_at : point visé par les doigts (INF = orientation inchangée).
-## palm_down : paumes vers le sol (prise sur un dessus), sinon face à face.
+## Poings et buste dans la pose donnée. Voir RigPoses.
 func pose_hands(left: Vector3, right: Vector3, time: float, lean_forward_deg: float = 0.0, drop: float = 0.0, forward: float = 0.0, look_target: Vector3 = Vector3.INF, palm_down: bool = false) -> Tween:
-	var t := pose_body(lean_forward_deg, drop, forward, time)
-	t.tween_property(hand_l, "global_position", left, time)
-	t.tween_property(hand_r, "global_position", right, time)
-	if look_target.is_finite():
-		var mid: Vector3 = (left + right) * 0.5
-		var out_l: Vector3 = Vector3.UP if palm_down else Vector3(left.x - mid.x, 0.0, left.z - mid.z)
-		var out_r: Vector3 = Vector3.UP if palm_down else Vector3(right.x - mid.x, 0.0, right.z - mid.z)
-		if _gauntlets != null:
-			_gauntlets.tween_to(t, look_target - left, out_l, look_target - right, out_r, time)
-	return t
+	return _poses.pose_hands(left, right, time, lean_forward_deg, drop, forward, look_target, palm_down)
 
 
-## Comme present_item, mais l'objet sort de `from` (le fond du coffre) tenu
-## à deux mains : les poings remontent ensemble au-dessus de la tête et
-## l'objet flotte juste au-dessus d'eux.
-func present_item_two_hands(item: Node3D, from: Vector3) -> Tween:
-	_presenting = true
-	_reset_tether_bows()
-	var yaw := Basis(Vector3.UP, player.rotation.y)
-	var right: Vector3 = yaw * Vector3.RIGHT
-	var center: Vector3 = player.global_position + Vector3.UP * body_height
-	var top: Vector3 = center + Vector3.UP * present_fist_height
-	var item_pos: Vector3 = top + Vector3.UP * (present_item_height + 0.1)
-
-	_present_item = item
-	add_child(item)
-	item.top_level = true
-	item.global_position = from
-	item.scale = Vector3.ONE * present_item_scale * 0.6
-
-	var t := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_parallel(true)
-	t.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	t.tween_property(hand_l, "global_position", top - right * 0.15, 0.4)
-	t.tween_property(hand_r, "global_position", top + right * 0.15, 0.4)
-	# Doigts tournés vers l'objet, paumes face à face sous lui
-	if _gauntlets != null:
-		_gauntlets.set_open(true)
-	if _gauntlets != null:
-		_gauntlets.tween_to(t, item_pos - (top - right * 0.15), -right, item_pos - (top + right * 0.15), right, 0.4)
-	t.tween_property(body, "global_position", center + Vector3.UP * 0.06, 0.4)
-	t.tween_property(body, "rotation", Vector3(deg_to_rad(present_lean_degrees), player.rotation.y, 0.0), 0.4)
-	# L'objet monte avec les poings, un rien en retard, et grossit
-	t.tween_property(item, "global_position", item_pos, 0.45).set_delay(0.04)
-	t.tween_property(item, "scale", Vector3.ONE * present_item_scale, 0.45).set_delay(0.04)
-	var spin := item.create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_loops()
-	spin.tween_property(item, "rotation:y", TAU, 3.0).as_relative()
-	var bob := item.create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_loops()
-	bob.tween_interval(0.6)
-	bob.tween_property(item, "global_position:y", item_pos.y + 0.05, 0.8).set_trans(Tween.TRANS_SINE)
-	bob.tween_property(item, "global_position:y", item_pos.y, 0.8).set_trans(Tween.TRANS_SINE)
-	return t
+## Une pose scriptée tient le corps et les mains : le rig ne simule plus.
+func set_presenting(on: bool) -> void:
+	_presenting = on
 
 
-## Fin de la présentation : l'objet disparaît, le corps se redresse puis le
-## rig reprend la main. Les poings rejoignent leur place en arc.
-func end_present() -> Tween:
-	var t := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_parallel(true)
-	if _present_item != null and is_instance_valid(_present_item):
-		t.tween_property(_present_item, "scale", Vector3.ONE * 0.01, 0.15).set_ease(Tween.EASE_IN)
-	t.tween_property(body, "global_position", _body_pos, 0.18)
-	t.tween_property(body, "rotation", Vector3(0.0, player.rotation.y, 0.0), 0.18)
-	t.chain().tween_callback(func() -> void:
-		if _present_item != null and is_instance_valid(_present_item):
-			_present_item.queue_free()
-		_present_item = null
-		if _gauntlets != null:
-			_gauntlets.set_open(false)
-		for h in _hands:
-			h.pos = h.node.global_position
-			h.vel = Vector3.ZERO
-		_return_t[0] = -1.0
-		_return_t[1] = -1.0
-		_presenting = false
-	)
-	return t
+## Fin d'une pose : les mains repartent de là où la pose les a laissées
+## (sans vitesse) et rejoignent leur place en arc ; la simulation reprend.
+func resume_after_pose() -> void:
+	for h in _hands:
+		h.pos = h.node.global_position
+		h.vel = Vector3.ZERO
+	_return_t[0] = -1.0
+	_return_t[1] = -1.0
+	_presenting = false
+
+
+## Fils droits : l'arc d'un coup en cours ne doit pas rester figé pendant
+## une pose (le rig ne le met plus à jour).
+func reset_tether_bows() -> void:
+	if _tethers != null:
+		_tethers.reset_bows()
 
 
 ## Le poing bute sur ce qu'il a touché au lieu de poursuivre sa trajectoire.
