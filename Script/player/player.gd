@@ -9,7 +9,6 @@ extends CharacterBody3D
 @export var spin_speed_factor: float = 0.7
 
 
-
 @export_group("Esquive")
 ## Invincible et traverse les ennemis de l'appui sur la touche jusqu'à la
 ## fin du dash : esquiver À TRAVERS un ennemi est toujours une option sûre.
@@ -52,6 +51,10 @@ var is_dodging: bool = false
 ## Faux pendant un passage de porte : le Dungeon pilote alors la direction
 ## via set_auto_walk_dir, et les entrées du joueur sont ignorées.
 var controls_enabled: bool = true
+## Vrai quand un autre module déplace le joueur lui-même (accroche
+## élastique de la démo) : le joueur ne bouge plus seul et ne lit plus ses
+## entrées de déplacement, le temps que ce module rende la main.
+var external_motion: bool = false
 ## Posé par le Dungeon : vrai tant que la salle courante a des ennemis.
 ## Aucune interaction (coffre, socle, porte, dalle) pendant un combat.
 var in_combat: bool = false
@@ -92,6 +95,12 @@ func _ready() -> void:
 	add_child(_ghosts)
 	_ghosts.setup(rig)
 
+	# Éditeur de poses des coups (F2), seulement en lançant depuis Godot
+	if OS.has_feature("editor"):
+		var pose_editor := PoseEditor.new()
+		pose_editor.name = "PoseEditor"
+		add_child(pose_editor)
+
 ## Au tout premier instant, le sol n'est pas encore interrogeable : les pieds
 ## sont posés à hauteur du joueur. Une fois retombé, on recale tout le rig.
 func _resnap_rig_on_ground() -> void:
@@ -127,6 +136,9 @@ func _physics_process(delta: float) -> void:
 			rig.visible = not rig.visible
 		if _hurt_t == 0.0:
 			rig.visible = true
+	if external_motion:
+		return
+
 	# --- Entrées, converties dans le repère de la caméra ---
 	var input := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	var direction := Vector3(input.x, 0.0, input.y).rotated(Vector3.UP, camera_yaw())
@@ -171,7 +183,7 @@ func _physics_process(delta: float) -> void:
 		velocity.x = _dodge_dir.x * spd * e
 		velocity.z = _dodge_dir.z * spd * e
 
-		# Face à la cible si verrouillée, sinon dans la direction de l'esquiv
+		# Le corps se tourne dans la direction de l'esquive
 		var a := atan2(-_dodge_dir.x, -_dodge_dir.z)
 		rotation.y = lerp_angle(rotation.y, a, 20.0 * delta)
 
@@ -223,9 +235,6 @@ func _physics_process(delta: float) -> void:
 
 	_apply_gravity(delta)
 	move_and_slide()
-
-
-
 
 
 func is_dead() -> bool:
@@ -354,7 +363,7 @@ func heal(amount: int) -> void:
 	_recover_progress = 0.0
 	_recover_idle_t = 0.0
 	recover_changed.emit(0.0, recover_hits_required)
-	
+
 ## Rempli par un coup porté sur un ennemi (voir combat.gd). Une fois le
 ## quota atteint, regagne 1 pv automatiquement — même logique que la jauge
 ## d'étourdissement des ennemis, côté joueur cette fois.
@@ -376,6 +385,9 @@ func add_recover_hit(amount: float = 1.0) -> void:
 
 func _die() -> void:
 	_dead = true
+	is_dodging = false
+	is_invulnerable = false
+	_set_ghost(false)
 	_ghosts.active = false
 	Sfx.play_ui("player_death")
 	died.emit()
@@ -388,20 +400,6 @@ func _die() -> void:
 
 	rig.ragdoll()
 
-	await get_tree().create_timer(1.0).timeout
+	await get_tree().create_timer(1.0, false).timeout
 	Checkpoints.respawn()
 
-
-## Réapparition au dernier checkpoint : vie pleine, arène associée remise à
-## zéro par Checkpoints.respawn(). Petite fenêtre d'invulnérabilité pour ne
-## pas se refaire toucher instantanément par un ennemi qui traînerait déjà
-## près du point de passage.
-func _respawn() -> void:
-	Checkpoints.respawn()
-
-	health = max_health
-	health_changed.emit(health, max_health)
-	velocity = Vector3.ZERO
-	_dead = false
-	_hurt_t = hurt_iframes
-	set_physics_process(true)

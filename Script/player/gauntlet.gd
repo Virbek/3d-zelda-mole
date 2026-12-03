@@ -77,6 +77,10 @@ func _build() -> void:
 		_build_model()
 	else:
 		_build_primitives()
+	# Mini-propulseurs à l'arrière du poing (flamme selon la vitesse)
+	var thruster := FistThruster.new()
+	thruster.name = "Thruster"
+	add_child(thruster)
 
 
 func _build_model() -> void:

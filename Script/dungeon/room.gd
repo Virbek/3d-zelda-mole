@@ -944,8 +944,6 @@ func _spawn(kind: String, local_pos: Vector3, props: Dictionary = {}) -> void:
 	)
 
 
-## Le boss s'écrase au sol : gerbe de sable, anneau de poussière, grosse
-## secousse, et le joueur resté sous l'ombre est touché.
 ## Tourne l'ennemi vers le joueur (même convention que leur _face : l'avant
 ## est -Z). local_pos : sa place finale dans la salle.
 func _face_player(e: Node3D, local_pos: Vector3) -> void:
@@ -958,6 +956,8 @@ func _face_player(e: Node3D, local_pos: Vector3) -> void:
 	e.rotation.y = atan2(-dir.x, -dir.z)
 
 
+## Le boss s'écrase au sol : gerbe de sable, anneau de poussière, grosse
+## secousse, et le joueur resté sous l'ombre est touché.
 func _boss_impact(local_pos: Vector3) -> void:
 	if not is_active:
 		return
@@ -1025,7 +1025,7 @@ func _on_enemy_died() -> void:
 
 func _next_wave() -> void:
 	var token: int = _activation
-	await get_tree().create_timer(data.wave_delay).timeout
+	await get_tree().create_timer(data.wave_delay, false).timeout
 	# Le joueur est peut-être sorti (ou revenu) entre-temps
 	if token != _activation or not is_active:
 		return

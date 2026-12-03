@@ -131,21 +131,32 @@ extends Node3D
 @export var hang_damping: float = 2.6        ## bas = balancement qui dure
 
 @export_group("Attaque")
-@export var attack_reach: float = 0.85      ## rayon du balayage circulaire
+## Coups 1 et 2 sans animation : des DIRECTS. Le poing part de l'épaule et file en ligne
+## droite vers l'avant (pas en arc de cercle, ce qui donnait des claques).
+@export var attack_reach: float = 0.85      ## distance du poing tendu devant le buste
 @export var attack_height: float = 0.15     ## hauteur relative au centre du corps
-@export var attack_arc: float = 180.0       ## amplitude du balayage en degrés
 @export var attack_recover: float = 0.12    ## retour progressif au ressort
+## Positions du poing dans le repère du joueur (x vers le côté du poing,
+## z négatif = devant, y = hauteur en plus de attack_height)
+@export var punch_guard := Vector3(0.32, 0.0, -0.3)    ## garde : devant l'épaule
+@export var punch_cocked := Vector3(0.4, 0.05, 0.25)   ## armé : ramené contre l'épaule, en arrière
+@export var punch_inward: float = 0.12      ## poing tendu : écart à l'axe du corps (il rentre vers le centre)
 @export_group("Poids du coup")
-## Le poing s'arme en arrière avant de partir (rien de mou : il prend de
-## l'élan), part d'un coup, dépasse sa cible puis revient se poser.
-@export var attack_anticipation_deg: float = 22.0  ## recul de l'armé, en degrés d'arc
-@export var attack_anticipation_end: float = 0.2   ## fin de l'armé (part du coup)
-@export var attack_strike_end: float = 0.65        ## fin de la frappe
-@export var attack_overshoot_deg: float = 14.0     ## dépassement au bout de la frappe
-@export var attack_cock: float = 0.22              ## poing ramené vers le corps à l'armé (part de la portée)
-@export var attack_extend: float = 0.18            ## bras tendu au milieu de la frappe (part de la portée)
+## Le poing se ramène à l'épaule (il prend de l'élan), part d'un coup en
+## ligne droite, dépasse un peu sa cible, puis revient en garde.
+@export var attack_anticipation_end: float = 0.25  ## fin de l'armé (part du coup) : assez long pour se voir
+@export var attack_strike_end: float = 0.55        ## fin de la détente (poing au bout)
+@export var punch_overshoot: float = 0.15          ## dépassement au bout de la détente (part de la portée)
 @export var attack_stretch: float = 0.35           ## étirement du gantelet pendant la frappe
-@export var use_fist_trails: bool = true           ## traînée d'air derrière les poings qui frappent
+@export var use_fist_trails: bool = false          ## traînée d'air (ruban blanc) derrière les poings qui frappent
+## Rotation des épaules : à l'armé l'épaule qui frappe recule, à la détente
+## elle passe devant (comme un vrai direct qui part de la hanche).
+@export var attack_body_twist_deg: float = 22.0
+## Transfert du poids : à l'armé le corps recule, à la détente il part en
+## avant derrière le poing (mètres).
+@export var attack_body_shift: float = 0.15
+## Retour du buste en place une fois le coup fini (plus grand = plus sec)
+@export var attack_body_settle: float = 10.0
 @export_group("")
 
 @export_group("Coup 3 (frappe verticale)")
@@ -168,7 +179,6 @@ extends Node3D
 @export var charge_lean_back: float = 0.22  ## recul du corps pendant l'armement
 @export var charge_shake: float = 0.03      ## vibration à charge pleine
 @export var magnet_range_charged: float = 8.0
-
 
 
 @export_group("Toupie")
@@ -294,6 +304,40 @@ var _atk_kind: int = 0
 var _atk_t: float = 0.0
 var _recover_t: float = 0.0
 var _recover_side: float = 0.0   ## 0 = les deux mains récupèrent
+## Corps qui accompagne le coup du combo : -1 = armé, +1 = bout de frappe
+var _swing_body: float = 0.0
+var _swing_side: float = 1.0     ## main qui frappe : 1 = droite, -1 = gauche
+## Pose du buste ajoutée pendant un coup du combo (animation ou direct),
+## qui revient doucement à zéro après le coup
+var _swing_yaw: float = 0.0       ## radians
+var _swing_lean: float = 0.0      ## radians, positif = penché en avant
+var _swing_shift := Vector3.ZERO  ## repère du geste, x vers le côté du poing
+var _swing_roll: float = 0.0      ## radians, positif = penché vers la droite (ou le poing)
+var _swing_w: float = 0.0         ## poids de l'animation en cours (ouverture d'une toupie...)
+var _swing_basis := Basis.IDENTITY   ## repère dans lequel _swing_shift s'applique
+## Buste avant le décalage d'animation : origine des poses (voir pose_frame)
+var _body_base := Vector3.ZERO
+var _spin_angle0: float = 0.0     ## angle du corps au début de la toupie
+
+## Gestes animables à l'éditeur de poses (F2 en jeu). Un geste qui a son
+## fichier data/animations/<geste>.tres le joue ; sinon il garde son
+## mouvement calculé, réglé par les paramètres de ce script.
+##   punch          coups 1 et 2 (poing droit, le gauche en miroir)
+##   slam           coup 3 et abeille fracassée (deux mains)
+##   charge         armement du poing chargé (en boucle)
+##   punch_release  poing chargé lancé (le poing droit vise seul la cible)
+##   grab           saisie du bousier (deux mains)
+##   spin           toupie (un tour, en boucle, dans le repère qui tourne)
+##   whirl          toupie à deux mains avec le bousier (idem)
+const SLOTS: Array[StringName] = [&"punch", &"slam", &"charge", &"punch_release", &"grab", &"spin", &"whirl"]
+## Gestes en boucle : l'instant de l'animation est la position dans le tour
+const LOOP_SLOTS: Array[StringName] = [&"charge", &"spin", &"whirl"]
+## Animations chargées (geste → PoseAnimation)
+var animations: Dictionary = {}
+
+## Vrai pendant l'édition des poses : pas de magnétisme (le poing va
+## exactement là où la pose le place)
+var preview_mode: bool = false
 
 ## Cible du magnétisme. Non typée : un nœud libéré ne peut pas être assigné
 ## à une variable typée Node3D, ce qui ferait planter avant qu'on puisse tester.
@@ -393,6 +437,10 @@ var _impact_side: float = 0.0
 
 
 func _ready() -> void:
+	for slot: StringName in SLOTS:
+		var anim: PoseAnimation = PoseAnimation.load_slot(slot)
+		if anim != null:
+			animations[slot] = anim
 	if use_mole_model:
 		# Les poings pendent depuis les épaules : on écarte les deux
 		shoulder_anchor.x += mole_hand_spread * 0.5
@@ -732,6 +780,12 @@ func set_attack_progress(t: float) -> void:
 	_atk_t = t
 
 
+## Vrai pendant l'armé d'un coup du combo : le poing est encore derrière la
+## taupe, il ne doit rien toucher (Combat ignore alors ses contacts).
+func is_winding_up() -> bool:
+	return (_atk_kind == 1 or _atk_kind == 2) and _atk_t < _strike_window().x
+
+
 func end_attack() -> void:
 	# Le coup 3 finit déjà en garde ; les balayages finissent de l'autre côté
 	if _atk_kind == 1:
@@ -743,58 +797,67 @@ func end_attack() -> void:
 	_recover_t = attack_recover
 
 func get_attack_position(t: float, side: float) -> Vector3:
-	var p: Vector3 = _slam_position(t, side) if _atk_kind == 3 \
-		else _sweep_position(t, side)
-	return _magnetize(p, t)
+	var slot: StringName = &"slam" if _atk_kind == 3 else &"punch"
+	var anim_p: Variant = _anim_hand(slot, side, t)
+	var p: Vector3
+	if anim_p != null:
+		p = anim_p
+	elif _atk_kind == 3:
+		p = _slam_position(t, side)
+	else:
+		p = _punch_position(t, side)
+	return p if preview_mode else _magnetize(p, t)
 
 
-## Balayage circulaire horizontal.
-## Ancrage sur le corps (distance constante au buste),
-## orientation sur le Player (cap stable, jamais incliné).
-func _sweep_position(t: float, side: float) -> Vector3:
-	var half := deg_to_rad(attack_arc) * 0.5
-	var back := deg_to_rad(attack_anticipation_deg)
-	var over := deg_to_rad(attack_overshoot_deg)
+## Fenêtre de l'élan et fin de la détente, pour la frappe et l'étirement
+func _strike_window() -> Vector2:
+	var anim: PoseAnimation = get_animation(&"punch")
+	if anim != null:
+		var h: float = clampf(anim.hit_from, 0.0, 0.95)
+		return Vector2(h, minf(h + 0.3, 0.99))
+	var a_end: float = clampf(attack_anticipation_end, 0.01, 0.9)
+	return Vector2(a_end, clampf(attack_strike_end, a_end + 0.05, 0.98))
+
+
+## Instant (fraction du coup 3) où les mains touchent le sol
+func slam_impact_time() -> float:
+	var anim: PoseAnimation = get_animation(&"slam")
+	return clampf(anim.hit_from, 0.05, 0.98) if anim != null else slam_strike_end
+
+
+## Direct : garde → poing ramené à l'épaule → détente en ligne droite
+## jusqu'au bout du bras (avec un léger dépassement) → retour en garde.
+## Repère : le cap du joueur (stable, jamais incliné), ancré sur le buste.
+func _punch_position(t: float, side: float) -> Vector3:
 	var a_end: float = clampf(attack_anticipation_end, 0.01, 0.9)
 	var s_end: float = clampf(attack_strike_end, a_end + 0.05, 0.98)
+	var out := Vector3(punch_inward, 0.0, -attack_reach)   # bras tendu
 
-	# Trois temps : armé (recul + poing ramené), frappe (départ sec, bras
-	# tendu, dépassement), retour (le poing se pose au bout de l'arc).
-	var angle: float
-	var reach: float
+	var local: Vector3
 	if t < a_end:
 		var k: float = t / a_end
-		var e: float = k * k * (3.0 - 2.0 * k)
-		angle = lerpf(-half, -half - back, e)
-		reach = lerpf(1.0, 1.0 - attack_cock, e)
+		local = punch_guard.lerp(punch_cocked, k * k * (3.0 - 2.0 * k))
 	elif t < s_end:
 		var k: float = (t - a_end) / (s_end - a_end)
-		var e: float = 1.0 - pow(1.0 - k, 2.0)          # part vite, freine au bout
-		angle = lerpf(-half - back, half + over, e)
-		reach = lerpf(1.0 - attack_cock, 1.0, e) + attack_extend * sin(PI * k)
+		var e: float = 1.0 - pow(1.0 - k, 3.0)          # départ sec, freine au bout
+		local = punch_cocked.lerp(out, e)
+		local.z -= attack_reach * punch_overshoot * sin(PI * k)
 	else:
 		var k: float = (t - s_end) / (1.0 - s_end)
-		var e: float = k * k * (3.0 - 2.0 * k)
-		angle = lerpf(half + over, half, e)
-		reach = 1.0
+		local = out.lerp(punch_guard, k * k * (3.0 - 2.0 * k))
 
-	# La main droite balaye droite -> gauche, la gauche fait l'inverse
-	angle *= side
-
-	var fwd := Vector3.FORWARD.rotated(Vector3.UP, player.rotation.y)
-	var dir: Vector3 = fwd.rotated(Vector3.UP, angle)
-
+	local.x *= side   # x positif = côté du poing qui frappe
 	var origin: Vector3 = body.global_position + Vector3.UP * attack_height
-	return origin + dir * attack_reach * reach
+	return origin + Basis(Vector3.UP, player.rotation.y) * local
 
 
 ## La traînée d'air suit le poing qui frappe : main droite (coup 1, poing
 ## chargé), main gauche (coup 2), les deux (slam, toupie).
 func _update_trails() -> void:
 	if _trail_r != null:
-		_trail_r.emitting = _atk_kind == 1 or _atk_kind == 3 or _punching or _spinning
+		_trail_r.emitting = (_atk_kind == 1 and not is_winding_up()) or _atk_kind == 3 or _punching or _spinning
 	if _trail_l != null:
-		_trail_l.emitting = _atk_kind == 2 or _atk_kind == 3 or _spinning
+		_trail_l.emitting = (_atk_kind == 2 and not is_winding_up()) or _atk_kind == 3 or _spinning
 
 
 ## Déformation du gantelet qui frappe : étiré pendant la frappe (la vitesse
@@ -803,8 +866,9 @@ func _swing_stretch(side: float) -> float:
 	var mine: bool = (_atk_kind == 1 and side > 0.0) or (_atk_kind == 2 and side < 0.0)
 	if not mine:
 		return 0.0
-	var a_end: float = clampf(attack_anticipation_end, 0.01, 0.9)
-	var s_end: float = clampf(attack_strike_end, a_end + 0.05, 0.98)
+	var w: Vector2 = _strike_window()
+	var a_end: float = w.x
+	var s_end: float = w.y
 	if _atk_t < a_end:
 		return 0.0
 	if _atk_t < s_end:
@@ -815,8 +879,12 @@ func _swing_stretch(side: float) -> float:
 
 ## Frappe verticale : armé haut et en arrière, abattement en arc, retour en garde.
 func _slam_position(t: float, side: float) -> Vector3:
-	var fwd := Vector3.FORWARD.rotated(Vector3.UP, player.rotation.y)
-	var right := Vector3.RIGHT.rotated(Vector3.UP, player.rotation.y)
+	return body.global_position + Vector3.UP * attack_height \
+		+ Basis(Vector3.UP, player.rotation.y) * _slam_local(t, side)
+
+
+## Même trajectoire, dans le repère des poses (depuis le buste, cap du joueur)
+func _slam_local(t: float, side: float) -> Vector3:
 
 	# Points clés de la trajectoire, en coordonnées (avant, hauteur)
 	var p_rest := Vector2(hand_offset.z * -1.0, hand_offset.y)
@@ -854,10 +922,261 @@ func _slam_position(t: float, side: float) -> Vector3:
 		pos = p_hit.lerp(p_rest, e)
 		spread = lerp(slam_join, slam_spread, e)
 
-	return body.global_position \
-		+ fwd * pos.x \
-		+ Vector3.UP * pos.y \
-		+ right * side * spread
+	return Vector3(side * spread, pos.y - attack_height, -pos.x)
+
+
+# ---------------------------------------------------------------- ANIMATIONS
+
+## Gestes animables (voir SLOTS), pour l'éditeur de poses
+func get_slots() -> Array[StringName]:
+	return SLOTS
+
+
+## Animation jouée pour ce geste, ou null (il garde son mouvement calculé).
+func get_animation(slot: StringName) -> PoseAnimation:
+	var anim := animations.get(slot) as PoseAnimation
+	return anim if anim != null and anim.is_valid() else null
+
+
+## null : le geste reprend son mouvement calculé.
+func set_animation(slot: StringName, anim: PoseAnimation) -> void:
+	if anim == null:
+		animations.erase(slot)
+	else:
+		animations[slot] = anim
+
+
+## Geste joué en ce moment (un seul à la fois), ou &"".
+func _active_slot() -> StringName:
+	if _spinning:
+		return &"whirl" if _spin_two_hands else &"spin"
+	if _grabbing:
+		return &"grab"
+	if _charging:
+		return &"charge"
+	if _punching:
+		return &"punch_release"
+	if _atk_kind == 3:
+		return &"slam"
+	if _atk_kind == 1 or _atk_kind == 2:
+		return &"punch"
+	return &""
+
+
+## Instant du geste (0 → 1). Gestes en boucle : position dans le tour.
+func _slot_time(slot: StringName) -> float:
+	match slot:
+		&"punch", &"slam":
+			return _atk_t
+		&"grab":
+			return _grab_k
+		&"charge":
+			return fposmod(_spin_angle / TAU, 1.0)
+		&"punch_release":
+			return _punch_k
+		&"spin":
+			return fposmod((_spin_angle_t - _spin_angle0) / TAU, 1.0)
+		&"whirl":
+			return fposmod((_whirl_ha - _spin_angle0) / TAU, 1.0)
+	return 0.0
+
+
+## Part de l'animation dans la pose (0 = repos, 1 = pleine) : la charge se met
+## en place, les toupies s'ouvrent au début et se referment à la fin.
+func _slot_weight(slot: StringName) -> float:
+	match slot:
+		&"charge":
+			return smoothstep(0.0, 1.0, _windup_t)
+		&"spin", &"whirl":
+			return minf(clampf(_spin_k / 0.15, 0.0, 1.0), clampf((1.0 - _spin_k) / 0.15, 0.0, 1.0))
+	return 1.0
+
+
+## Axes des poses : le cap du joueur, ou le corps qui tourne pour les toupies.
+func _frame_basis(slot: StringName, t: float) -> Basis:
+	if slot == &"spin" or slot == &"whirl":
+		return Basis(Vector3.UP, _spin_angle0 + t * TAU)
+	return Basis(Vector3.UP, player.rotation.y)
+
+
+## Repère des poses d'un geste à l'instant t : origine au buste (un peu
+## au-dessus du centre, plus le décalage du buste prévu à cet instant), axes
+## de _frame_basis. mirror = -1 : coup 2 (le coup 1 joué en miroir).
+func pose_frame(slot: StringName, t: float, mirror: float = 1.0) -> Transform3D:
+	var b: Basis = _frame_basis(slot, t)
+	var origin: Vector3 = _body_base + Vector3.UP * attack_height
+	var anim: PoseAnimation = get_animation(slot)
+	if anim != null:
+		var sh: Vector3 = anim.sample_shift(t) * _swing_w
+		sh.x *= mirror
+		origin += b * sh
+	return Transform3D(b, origin)
+
+
+## Position monde du poing side dans l'animation du geste, ou null (pas
+## d'animation, ou ce poing n'est pas animé).
+func _anim_hand(slot: StringName, side: float, t: float) -> Variant:
+	var anim: PoseAnimation = get_animation(slot)
+	if anim == null:
+		return null
+	if slot == &"punch":
+		# Écrit pour le poing droit qui frappe ; le coup 2 en miroir
+		var l: Vector3 = anim.sample_hand(t, 1.0)
+		l.x *= side
+		return pose_frame(slot, t, side) * l
+	if not anim.animates(side):
+		return null
+	return pose_frame(slot, t) * anim.sample_hand(t, side)
+
+
+## Éditeur de poses : met la taupe dans le geste `slot`, figé à l'instant t
+## (l'éditeur fait avancer t). mirror = -1 : coup 2.
+func preview_pose(slot: StringName, t: float, mirror: float = 1.0) -> void:
+	_atk_kind = 0
+	_grabbing = false
+	_charging = false
+	_punching = false
+	_spinning = false
+	match slot:
+		&"punch":
+			_atk_kind = 1 if mirror > 0.0 else 2
+			_atk_t = t
+		&"slam":
+			_atk_kind = 3
+			_atk_t = t
+		&"grab":
+			_grabbing = true
+			_grab_k = t
+			_grab_target = null
+			for h in _hands:
+				var i: int = 1 if h.side > 0.0 else 0
+				_grab_from[i] = _hand_rest_world(h.side)
+		&"charge":
+			_charging = true
+			_charge_k = 1.0
+			_windup_t = 1.0
+			_spin_angle = t * TAU
+		&"punch_release":
+			_punching = true
+			_punch_k = t
+			_punch_hit = false
+			_punch_from = _hand_home()
+			_punch_target = player.global_position - player.global_transform.basis.z * 5.0
+			_punch_target.y = _body_pos.y + punch_height
+		&"spin", &"whirl":
+			_spinning = true
+			_spin_two_hands = slot == &"whirl"
+			_spin_k = 0.5
+			_spin_angle0 = player.rotation.y
+			_spin_angle_t = _spin_angle0 + t * TAU
+			_whirl_ha = _spin_angle_t
+			_whirl_hw = 0.0
+			_whirl_y = 0.0
+			_whirl_vy = 0.0
+
+
+## Fin de l'aperçu : plus aucun geste, les mains reviennent en arc.
+func end_preview() -> void:
+	_atk_kind = 0
+	_grabbing = false
+	_charging = false
+	_punching = false
+	_spinning = false
+	_grab_target = null
+	_return_t[0] = -1.0
+	_return_t[1] = -1.0
+
+
+func _hand_rest_world(side: float) -> Vector3:
+	return body.global_position + body.global_transform.basis \
+		* Vector3(hand_offset.x * side, hand_offset.y, hand_offset.z)
+
+
+## Point de départ de l'éditeur pour un geste : son mouvement calculé actuel,
+## traduit en quelques poses.
+func default_animation(slot: StringName) -> PoseAnimation:
+	var a := PoseAnimation.new()
+	a.loop = slot in LOOP_SLOTS
+	var ah: float = attack_height
+	var rest_r := Vector3(hand_offset.x, hand_offset.y - ah, hand_offset.z)
+	var rest_l := Vector3(-hand_offset.x, hand_offset.y - ah, hand_offset.z)
+	const SM := PoseAnimation.Ease.SMOOTH
+	const SNAP := PoseAnimation.Ease.SNAP
+	const WIND := PoseAnimation.Ease.WIND
+	const LIN := PoseAnimation.Ease.LINEAR
+	match slot:
+		&"punch":
+			# Direct : garde → armé contre l'épaule → détente → retour en garde
+			var out := Vector3(punch_inward, 0.0, -attack_reach)
+			var tw: float = attack_body_twist_deg
+			var sh: float = attack_body_shift
+			var a_end: float = clampf(attack_anticipation_end, 0.01, 0.9)
+			var s_end: float = clampf(attack_strike_end, a_end + 0.05, 0.98)
+			a.hit_from = a_end
+			a.use_left = false
+			var over: Vector3 = out + Vector3(0.0, 0.0, -attack_reach * punch_overshoot)
+			a.add_key(0.0, punch_guard, _mx(punch_guard), 0.0, 0.0, 0.0, Vector3.ZERO, SM)
+			a.add_key(a_end, punch_cocked, _mx(punch_cocked), -tw, -5.0, 0.0, Vector3(0.15 * sh, 0.0, sh), SNAP)
+			a.add_key(lerpf(a_end, s_end, 0.55), over, _mx(over), tw, 8.0, 0.0, Vector3(-0.15 * sh, 0.0, -sh), SM)
+			a.add_key(s_end, out, _mx(out), tw * 0.9, 6.0, 0.0, Vector3(-0.12 * sh, 0.0, -sh * 0.8), SM)
+			a.add_key(1.0, punch_guard, _mx(punch_guard), tw * 0.15, 0.0, 0.0, Vector3.ZERO, SM)
+		&"slam":
+			# Repos → armé haut derrière (mains jointes) → abattement en arc → garde
+			a.use_left = true
+			a.hit_from = slam_strike_end
+			var mid: float = slam_wind_end + (slam_strike_end - slam_wind_end) * pow(0.5, 1.0 / 2.4)
+			for k: Array in [[0.0, SM], [slam_wind_end, WIND], [mid, LIN], [slam_strike_end, SM], [1.0, SM]]:
+				var t: float = k[0]
+				a.add_key(t, _slam_local(t, 1.0), _slam_local(t, -1.0), 0.0, 0.0, 0.0, Vector3.ZERO, k[1])
+		&"charge":
+			# Le poing droit tourne en cercle vertical, le corps tassé en arrière
+			var c := Vector3(hand_offset.x, hand_offset.y - ah, hand_offset.z)
+			var r: float = (charge_orbit_min + charge_orbit_max) * 0.5
+			var crouch := Vector3(0.0, -charge_crouch, charge_lean_back)
+			for k: Array in [[0.0, Vector3.UP], [0.25, Vector3.FORWARD], [0.5, Vector3.DOWN], [0.75, Vector3.BACK]]:
+				a.add_key(k[0], c + (k[1] as Vector3) * r, rest_l, 0.0, -4.0, 0.0, crouch, LIN)
+		&"punch_release":
+			# Le poing droit vise seul ; ici le buste (et la main gauche si voulu)
+			a.use_right = false
+			var out_end: float = punch_out_time / maxf(punch_out_time + punch_hold_time + punch_back_time, 0.01)
+			a.add_key(0.0, rest_r, rest_l, 0.0, 0.0, 0.0, Vector3.ZERO, SNAP)
+			a.add_key(out_end, rest_r, rest_l + Vector3(0.0, 0.0, 0.2), 25.0, 10.0, 0.0, Vector3(0.0, 0.0, -0.15), SM)
+			a.add_key(1.0, rest_r, rest_l, 0.0, 0.0, 0.0, Vector3.ZERO, SM)
+		&"grab":
+			# Bras tendus vers le bousier, puis ramenés contre le torse
+			a.use_left = true
+			var split: float = clampf(grab_reach_part, 0.05, 0.95)
+			var gap: float = whirl_hand_gap + 0.18
+			var grip_y: float = spin_height + 0.1 - body_height - ah
+			var hold_y: float = spin_height - body_height - ah
+			var hold_z: float = -Vector2(hand_offset.x, hand_offset.z).length()
+			a.add_key(0.0, rest_r, rest_l, 0.0, 0.0, 0.0, Vector3.ZERO, SNAP)
+			a.add_key(split * 0.5, Vector3(gap, grip_y + grab_arc_height, -0.55), Vector3(-gap, grip_y + grab_arc_height, -0.55),
+				0.0, grab_lean_forward * 0.7, 0.0, Vector3(0.0, -grab_crouch * 0.7, 0.0), SM)
+			a.add_key(split, Vector3(gap, grip_y, -1.0), Vector3(-gap, grip_y, -1.0),
+				0.0, grab_lean_forward, 0.0, Vector3(0.0, -grab_crouch, 0.0), SM)
+			a.add_key(1.0, Vector3(whirl_hand_gap, hold_y, hold_z), Vector3(-whirl_hand_gap, hold_y, hold_z),
+				0.0, -grab_lean_back, 0.0, Vector3.ZERO, SM)
+		&"spin":
+			# Poings écartés de part et d'autre, dans le repère du corps qui tourne
+			a.use_left = true
+			var y: float = spin_height - body_height - ah
+			for t: float in [0.0, 0.5]:
+				a.add_key(t, Vector3(spin_radius, y, 0.0), Vector3(-spin_radius, y, 0.0), 0.0, -spin_body_tilt, 0.0, Vector3.ZERO, LIN)
+		&"whirl":
+			# Mains jointes devant (le bousier au bout), l'orbite penche
+			a.use_left = true
+			var y2: float = spin_height - body_height - ah
+			var g: float = whirl_hand_gap
+			var rr: float = whirl_hand_radius
+			for k: Array in [[0.0, 0.0], [0.25, whirl_tilt], [0.5, 0.0], [0.75, -whirl_tilt]]:
+				var hy: float = y2 + float(k[1])
+				a.add_key(k[0], Vector3(g, hy, -rr), Vector3(-g, hy, -rr), 0.0, -whirl_lean_back, -whirl_lean_side, Vector3.ZERO, LIN)
+	return a
+
+
+static func _mx(v: Vector3) -> Vector3:
+	return Vector3(-v.x, v.y, v.z)
 
 
 # ---------------------------------------------------------------- API CHARGE
@@ -1297,23 +1616,32 @@ func _charge_center() -> Vector3:
 
 
 ## Deux temps : la main rejoint d'abord le sommet du cercle, puis tourne.
+## Avec une animation « charge », le tour suit les poses au lieu du cercle.
 func _charge_hand_position(delta: float) -> Vector3:
 	var center: Vector3 = _charge_center()
 	var fwd: Vector3 = -player.global_transform.basis.z
 	var radius: float = lerpf(charge_orbit_min, charge_orbit_max, _charge_k)
 
-	# --- Phase 1 : mise en place, la main monte au sommet du cercle ---
-	if _windup_t < 1.0:
-		_windup_t = minf(_windup_t + delta / maxf(charge_windup, 0.01), 1.0)
-		var e: float = _windup_t * _windup_t * (3.0 - 2.0 * _windup_t)
-		return _charge_from.lerp(center + Vector3.UP * radius, e)
+	var winding: bool = _windup_t < 1.0
+	if not preview_mode:
+		if winding:
+			_windup_t = minf(_windup_t + delta / maxf(charge_windup, 0.01), 1.0)
+		else:
+			_spin_angle += lerpf(charge_spin_min, charge_spin_max, _charge_k) * delta
 
-	# --- Phase 2 : rotation. cos(0) = 1, donc on repart pile du sommet ---
-	_spin_angle += lerpf(charge_spin_min, charge_spin_max, _charge_k) * delta
-
-	return center \
+	# cos(0) = 1 : le tour part du sommet du cercle
+	var target: Vector3 = center \
 		+ Vector3.UP * cos(_spin_angle) * radius \
 		+ fwd * sin(_spin_angle) * radius
+	var anim_p: Variant = _anim_hand(&"charge", 1.0, _slot_time(&"charge"))
+	if anim_p != null:
+		target = anim_p
+
+	# --- Mise en place : la main rejoint le début du tour ---
+	if winding:
+		var e: float = _windup_t * _windup_t * (3.0 - 2.0 * _windup_t)
+		return _charge_from.lerp(target, e)
+	return target
 
 
 ## Position de repos de la main droite, dans le repère du corps incliné.
@@ -1341,7 +1669,7 @@ func _punch_hand_position() -> Vector3:
 	# Destination réévaluée : le poing suit sa cible si elle bouge
 	var dest: Vector3 = _punch_target
 	var tgt = get_magnet_target()
-	if tgt != null:
+	if tgt != null and not preview_mode:
 		dest = tgt.global_position
 		dest.y = _body_pos.y + punch_height
 
@@ -1362,8 +1690,8 @@ func _punch_hand_position() -> Vector3:
 
 ## Effets propres à la charge : tassement et recul.
 func _update_charge_body() -> void:
-	if not _charging:
-		return
+	if not _charging or get_animation(&"charge") != null:
+		return   # avec une animation, c'est elle qui tient le corps
 
 	var fwd: Vector3 = -player.global_transform.basis.z
 	var shake: float = _charge_k * charge_shake
@@ -1606,10 +1934,19 @@ func _update_body(delta: float) -> void:
 		t
 	) + sway
 
+	# Toupie et saisie calculées. Avec une animation, c'est elle qui tient
+	# le buste (ajoutée juste après).
+	_update_swing_body(delta)
+	var slot: StringName = _active_slot()
+	var animated: bool = get_animation(slot) != null
 	if _spinning:
 		body.rotation.y = _spin_angle_t
-		body.rotation.x = deg_to_rad(spin_body_tilt) * _spin_k
-		if _spin_two_hands:
+		if animated:
+			body.rotation.x = 0.0
+			body.rotation.z = 0.0
+		else:
+			body.rotation.x = deg_to_rad(spin_body_tilt) * _spin_k
+		if _spin_two_hands and not animated:
 			# Contrepoids : le buste part en arrière, à l'opposé du bousier,
 			# d'autant plus que ça tourne vite (+X = haut du corps vers l'arrière)
 			var lean_k: float = minf(_whirl_speed(), clampf((1.0 - _spin_k) / 0.1, 0.0, 1.0))
@@ -1617,7 +1954,7 @@ func _update_body(delta: float) -> void:
 			# Et un peu sur le côté où il tourne : _spin_angle_t croît, le
 			# corps tourne vers sa gauche ; +Z = haut du corps vers la gauche
 			body.rotation.z = deg_to_rad(whirl_lean_side) * lean_k
-	elif _grabbing:
+	elif _grabbing and not animated:
 		# Plonge en avant en tendant les bras, se redresse en arrière en
 		# ramenant la prise (+X = haut du corps vers l'arrière)
 		var split: float = clampf(grab_reach_part, 0.05, 0.95)
@@ -1629,6 +1966,69 @@ func _update_body(delta: float) -> void:
 			grab_lean = lerpf(-grab_lean_forward, grab_lean_back, smoothstep(0.0, 1.0, k2))
 		body.rotation.x = deg_to_rad(grab_lean)
 		body.global_position += Vector3.DOWN * grab_crouch * sin(_grab_k * PI)
+	elif _grabbing:
+		body.rotation.x = 0.0
+		body.rotation.z = 0.0
+
+	# Pose du geste (animation, ou direct calculé) : ajoutée à la pose, pas
+	# au ressort, pour rester nette et en phase avec les poings, qui partent
+	# du buste et suivent donc ce déplacement.
+	_body_base = body.global_position
+	if absf(_swing_yaw) + absf(_swing_lean) + absf(_swing_roll) + _swing_shift.length() > 0.0005:
+		body.rotation.y += _swing_yaw * _swing_side
+		body.rotation.x -= _swing_lean                  # +X = haut du corps vers l'arrière
+		body.rotation.z -= _swing_roll * _swing_side    # +Z = haut du corps vers la gauche
+		var off := Vector3(_swing_shift.x * _swing_side, _swing_shift.y, _swing_shift.z)
+		body.global_position += _swing_basis * off
+
+
+## Pose du buste pendant le geste en cours : celle de son animation s'il en
+## a une, sinon le direct calculé pour les coups 1 et 2 (armé → -1, épaule
+## et poids en arrière ; détente → +1, en avant ; puis retour en garde).
+## Hors geste, elle revient doucement à 0.
+func _update_swing_body(delta: float) -> void:
+	var slot: StringName = _active_slot()
+	var anim: PoseAnimation = get_animation(slot)
+	if anim != null:
+		var t: float = _slot_time(slot)
+		var w: float = _slot_weight(slot)
+		_swing_side = -1.0 if slot == &"punch" and _atk_kind == 2 else 1.0
+		_swing_w = w
+		_swing_basis = _frame_basis(slot, t)
+		_swing_yaw = deg_to_rad(anim.sample_yaw(t)) * w
+		_swing_lean = deg_to_rad(anim.sample_lean(t)) * w
+		_swing_roll = deg_to_rad(anim.sample_roll(t)) * w
+		_swing_shift = anim.sample_shift(t) * w
+		return
+	_swing_basis = Basis(Vector3.UP, player.rotation.y)
+	if slot != &"punch":
+		var settle: float = exp(-attack_body_settle * delta)
+		_swing_body *= settle
+		_swing_yaw *= settle
+		_swing_lean *= settle
+		_swing_roll *= settle
+		_swing_shift *= settle
+		return
+	_swing_side = 1.0 if _atk_kind == 1 else -1.0
+	_swing_w = 1.0
+	_swing_roll = 0.0
+	var a_end: float = clampf(attack_anticipation_end, 0.01, 0.9)
+	var s_end: float = clampf(attack_strike_end, a_end + 0.05, 0.98)
+	var t: float = _atk_t
+	if t < a_end:
+		var k: float = t / a_end
+		_swing_body = -k * k * (3.0 - 2.0 * k)
+	elif t < s_end:
+		var k: float = (t - a_end) / (s_end - a_end)
+		_swing_body = lerpf(-1.0, 1.0, 1.0 - pow(1.0 - k, 3.0))
+	else:
+		# Retour en garde : les épaules se replacent avec le poing
+		var k: float = (t - s_end) / (1.0 - s_end)
+		_swing_body = lerpf(1.0, 0.15, k * k * (3.0 - 2.0 * k))
+	# Direct sans animation : épaules et poids suivent la phase du coup
+	_swing_yaw = deg_to_rad(attack_body_twist_deg) * _swing_body
+	_swing_lean = 0.0
+	_swing_shift = Vector3(-0.15 * _swing_body, 0.0, -_swing_body) * attack_body_shift
 
 
 # ---------------------------------------------------------------- MAINS
@@ -1678,13 +2078,23 @@ func _update_hands(delta: float) -> void:
 	for h in _hands:
 		var local := Vector3(hand_offset.x * h.side, hand_offset.y, hand_offset.z)
 		if _grabbing:
-			h.pos = _clip_world(body.global_position, _grab_hand_position(h.side), hand_clip_radius)
+			var grab_p: Vector3 = _grab_hand_position(h.side)
+			var grab_a: Variant = _anim_hand(&"grab", h.side, _grab_k)
+			if grab_a != null:
+				grab_p = grab_a
+			h.pos = _clip_world(body.global_position, grab_p, hand_clip_radius)
 			h.vel = Vector3.ZERO
 			h.node.global_position = h.pos
 			h.node.rotation = body.rotation
 			continue
 		if _spinning:
-			h.pos = _clip_world(body.global_position, _spin_hand_position(h.side, delta), hand_clip_radius)
+			var spin_p: Vector3 = _spin_hand_position(h.side, delta)
+			var spin_slot: StringName = &"whirl" if _spin_two_hands else &"spin"
+			var spin_a: Variant = _anim_hand(spin_slot, h.side, _slot_time(spin_slot))
+			if spin_a != null:
+				# Les bras s'ouvrent depuis le repos et s'y referment à la fin
+				spin_p = (body.global_position + b * local).lerp(spin_a, _slot_weight(spin_slot))
+			h.pos = _clip_world(body.global_position, spin_p, hand_clip_radius)
 			h.vel = Vector3.ZERO
 			h.node.global_position = h.pos
 			h.node.rotation = body.rotation
@@ -1703,6 +2113,18 @@ func _update_hands(delta: float) -> void:
 			h.node.global_position = h.pos
 			h.node.rotation = body.rotation
 			continue
+
+		# --- Main gauche pendant la charge et le poing chargé : animée si
+		# l'animation du geste le demande, sinon elle pend ---
+		if h.side < 0.0 and (_charging or _punching):
+			var off_slot: StringName = &"charge" if _charging else &"punch_release"
+			var off_a: Variant = _anim_hand(off_slot, h.side, _slot_time(off_slot))
+			if off_a != null:
+				h.pos = _clip_world(body.global_position, off_a, hand_clip_radius)
+				h.vel = Vector3.ZERO
+				h.node.global_position = h.pos
+				h.node.rotation = body.rotation
+				continue
 
 		# --- Impact : le poing est bloqué là où il a touché ---
 		if _impact_t > 0.0 and (_impact_side == 0.0 or h.side == _impact_side):
@@ -2030,6 +2452,7 @@ func play_spin(two_hands: bool = false) -> void:
 		_spin_angle_t = body.rotation.y
 		_whirl_ha = _spin_angle_t
 		_whirl_hw = 0.0
+	_spin_angle0 = _spin_angle_t
 
 
 func set_spin_progress(k: float) -> void:
@@ -2112,7 +2535,7 @@ func end_spin() -> void:
 ## s'ouvre au démarrage et se referme à la fin : sans ça, les bras
 ## apparaissent et disparaissent d'un coup.
 func _spin_hand_position(side: float, delta: float) -> Vector3:
-	if side > 0.0:   # une seule fois par frame
+	if side > 0.0 and not preview_mode:   # une seule fois par frame
 		_spin_angle_t += (whirl_rate * _whirl_speed() if _spin_two_hands else spin_rate) * delta
 		if _spin_two_hands:
 			# Mains attirées par l'avant du torse (ressort amorti sur l'écart

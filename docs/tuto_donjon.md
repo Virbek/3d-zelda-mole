@@ -213,8 +213,8 @@ Avant, la carte était un texte où chaque lettre renvoyait à une salle partag�
 (toutes les `C` avaient le même contenu). Quand tu sélectionnes un Dungeon
 dans cet ancien format, le panneau le **convertit automatiquement** : chaque
 case reçoit sa propre copie de sa salle, et plus rien n'est partagé
-(Ctrl+Z pour annuler). Les fichiers de `data/dungeon/` ne sont alors plus
-utilisés par ce donjon.
+(Ctrl+Z pour annuler). Les anciennes salles partagées (`.tres` à part) ne
+sont alors plus utilisées par ce donjon.
 
 Les grilles **Layout** et **Waves** d'une salle restent visibles dans
 l'inspecteur (un caractère par case de 2 m, `.` = vide), mais le panneau les

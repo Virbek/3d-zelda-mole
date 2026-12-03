@@ -15,6 +15,11 @@ const FALL_TIME: float = 0.32     ## la chute elle-même, à la fin de l'annonce
 var radius: float = 1.1
 var warn_time: float = 1.1       ## durée totale entre l'apparition de l'ombre et l'impact
 var damage: int = 1
+## Hauteur de départ de la chute. Plus bas que DROP_HEIGHT quand la caméra
+## est proche (couloir de fuite) : sinon le bloc passe devant l'objectif.
+var drop_height: float = DROP_HEIGHT
+## Pas de son à l'impact (pluie continue du couloir de fuite).
+var silent: bool = false
 
 var _t: float = 0.0
 var _shadow: MeshInstance3D
@@ -23,8 +28,9 @@ var _rock: MeshInstance3D
 var _landed: bool = false
 
 
-static func spawn(parent: Node, ground: Vector3, r: float, warn: float, dmg: int) -> FallingRock:
+static func spawn(parent: Node, ground: Vector3, r: float, warn: float, dmg: int, height: float = DROP_HEIGHT) -> FallingRock:
 	var f := FallingRock.new()
+	f.drop_height = height
 	f.radius = r
 	f.warn_time = warn
 	f.damage = dmg
@@ -60,7 +66,7 @@ func _ready() -> void:
 	_rock.mesh = s
 	_rock.material_override = ToonBuilder.toon_material(ROCK, 0.015)
 	_rock.rotation = Vector3(randf(), randf(), randf()) * TAU
-	_rock.position.y = DROP_HEIGHT
+	_rock.position.y = drop_height
 	_rock.visible = false
 	add_child(_rock)
 
@@ -78,7 +84,7 @@ func _physics_process(delta: float) -> void:
 	if _t >= fall_start:
 		_rock.visible = true
 		var f: float = clampf((_t - fall_start) / FALL_TIME, 0.0, 1.0)
-		_rock.position.y = lerpf(DROP_HEIGHT, radius * 0.4, f * f)
+		_rock.position.y = lerpf(drop_height, radius * 0.4, f * f)
 		_rock.rotate_x(delta * 4.0)
 	if _t >= warn_time:
 		_impact()
@@ -86,7 +92,8 @@ func _physics_process(delta: float) -> void:
 
 func _impact() -> void:
 	_landed = true
-	Sfx.play("hit_heavy", global_position)
+	if not silent:
+		Sfx.play("hit_heavy", global_position)
 	var cam := get_viewport().get_camera_3d()
 	if cam != null and cam.get_parent().has_method("shake"):
 		cam.get_parent().shake(0.15)

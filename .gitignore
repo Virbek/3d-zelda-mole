@@ -53,3 +53,8 @@ Desktop.ini
 
 # Sauvegardes temporaires de scènes créées par l'éditeur Godot
 *.tmp
+
+# Sauvegardes automatiques de Blender et cache Python des scripts de génération
+*.blend1
+__pycache__/
+*.pyc

@@ -52,6 +52,10 @@ extends Node
 ## Ralentit les coups 1 et 2 du combo sans toucher aux durées réglées dans
 ## les scènes : 1 = durées d'origine, plus = coups plus posés et plus lourds.
 @export var combo_slowdown: float = 1.35
+## Durée minimale (s) d'un coup 1 ou 2, quels que soient les réglages
+## ci-dessus : en dessous, l'élan pris derrière la taupe et la rotation du
+## corps n'ont pas le temps de se voir.
+@export var combo_min_duration: float = 0.4
 ## Distance à laquelle le joueur s'arrête devant l'ennemi étourdi.
 @export var finisher_standoff: float = 1.2
 ## Vitesse max du bond vers l'ennemi étourdi (évite de traverser la salle).
@@ -245,8 +249,8 @@ func _next_combo_step(current: int) -> int:
 # ---------------------------------------------------------------- ENTRÉES
 
 func _unhandled_input(event: InputEvent) -> void:
-	# Passage de porte en cours : pas d'attaque
-	if not player.controls_enabled:
+	# Passage de porte en cours, ou joueur mort : pas d'attaque
+	if not player.controls_enabled or player.is_dead():
 		return
 
 	# --- Commande réaction : uniquement près d'un ennemi étourdi ---
@@ -292,6 +296,9 @@ func _unhandled_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- BOUCLE
 
 func _physics_process(delta: float) -> void:
+	if player.is_dead():
+		_abort_on_death()
+		return
 	if is_slamming:
 		_process_slam(delta)
 		return
@@ -313,7 +320,7 @@ func _physics_process(delta: float) -> void:
 	if _step == 0:
 		return
 
-	var dur: float = finisher_duration if _step == 3 else durations[_step - 1] * combo_slowdown
+	var dur: float = combo_duration(_step)
 	_t += delta / maxf(dur, 0.01)
 	if _step == 3:
 		_steer_finisher(dur)
@@ -330,7 +337,8 @@ func _physics_process(delta: float) -> void:
 	else:
 		_set_fists(open, false)
 
-	if open:
+	# Pendant l'armé, le poing est derrière la taupe : il ne frappe pas encore
+	if open and not rig.is_winding_up():
 		_collect_hits()
 
 	if _t >= 1.0:
@@ -344,6 +352,35 @@ func _physics_process(delta: float) -> void:
 		_grace = chain_grace
 		if _buffered:
 			_start(_next_combo_step(_last_step))
+
+
+## Mort du joueur : tout ce qui est en cours s'arrête (boucle de charge,
+## poings actifs, ennemi tenu), sinon le son de charge tourne pendant le
+## fondu et un ennemi saisi reste sans collisions.
+func _abort_on_death() -> void:
+	_press_t = -1.0
+	_dodge_buffer_t = 0.0
+	_buffered = false
+	if is_charging:
+		is_charging = false
+		charge_ramp = 0.0
+		rig.end_charge()
+	if _charge_sound != null:
+		Sfx.stop_loop(_charge_sound)
+		_charge_sound = null
+	_set_fists(false, false)
+	if is_slamming:
+		_end_slam()
+	if is_spinning:
+		cancel_spin()
+
+
+## Durée réelle (s) du coup `step` : 1 et 2 pour le combo, 3 pour le coup lourd.
+## Lue aussi par l'éditeur de poses pour rejouer le coup à la bonne vitesse.
+func combo_duration(step: int) -> float:
+	if step == 3:
+		return finisher_duration
+	return maxf(durations[step - 1] * combo_slowdown, combo_min_duration)
 
 
 ## Un clic pendant l'esquive est rejoué dès qu'elle se termine, comme un
@@ -481,7 +518,7 @@ func _collect_hits() -> void:
 
 		for area in fist.get_overlapping_areas():
 			var e = area.get_parent()
-			if e == null or not is_instance_valid(e) or e in _hit_list:
+			if e == null or not is_instance_valid(e) or e in _hit_list or not e.has_method("take_hit"):
 				continue
 			if e.has_method("add_stun"):
 				e.add_stun()
@@ -490,14 +527,12 @@ func _collect_hits() -> void:
 
 			_hit_list.append(e)
 
-			var dir: Vector3 = e.global_position - player.global_position
-			dir.y = 0.0
-			if dir.length() > 0.01:
-				if _step == 3 and "damage_per_hit" in e:
-					var dmg: int = maxi(1, int(round(float(e.damage_per_hit) * finisher_damage_multiplier)))
-					e.take_hit(dir.normalized(), dmg, true)   # attaque réaction : réveille l'étourdi
-				else:
-					e.take_hit(dir.normalized())
+			var dir: Vector3 = _hit_dir(e)
+			if _step == 3 and "damage_per_hit" in e:
+				var dmg: int = maxi(1, int(round(float(e.damage_per_hit) * finisher_damage_multiplier)))
+				e.take_hit(dir, dmg, true)   # attaque réaction : réveille l'étourdi
+			else:
+				e.take_hit(dir)
 
 			if _step == 3:
 				_play_hit_sound("hit_heavy", e.global_position, 3.0)
@@ -510,6 +545,18 @@ func _collect_hits() -> void:
 
 			var side: float = 1.0 if fist == fist_r else -1.0
 			rig.hit_impact(0.0 if _step == 3 else side)
+
+
+## Direction horizontale joueur → ennemi. Collé au joueur (distance ~0),
+## on prend l'avant du joueur : le coup ne doit pas être perdu pour autant.
+func _hit_dir(e: Node3D) -> Vector3:
+	var dir: Vector3 = e.global_position - player.global_position
+	dir.y = 0.0
+	if dir.length() > 0.01:
+		return dir.normalized()
+	var fwd: Vector3 = -player.global_transform.basis.z
+	fwd.y = 0.0
+	return fwd.normalized() if fwd.length() > 0.01 else Vector3.FORWARD
 
 
 # ---------------------------------------------------------------- CHARGE
@@ -631,7 +678,7 @@ func _punch_hits() -> void:
 		return
 	for area in fist_r.get_overlapping_areas():
 		var e = area.get_parent()
-		if e == null or not is_instance_valid(e) or e in _hit_list:
+		if e == null or not is_instance_valid(e) or e in _hit_list or not e.has_method("take_hit"):
 			continue
 		if e.has_method("add_stun"):
 			e.add_stun()
@@ -640,11 +687,9 @@ func _punch_hits() -> void:
 
 		_hit_list.append(e)
 
-		var dir: Vector3 = e.global_position - player.global_position
-		dir.y = 0.0
-		if dir.length() > 0.01:
-			var dmg: int = maxi(1, int(round(lerpf(1.0, float(punch_damage), _punch_power))))
-			e.take_hit(dir.normalized(), dmg)
+		var dir: Vector3 = _hit_dir(e)
+		var dmg: int = maxi(1, int(round(lerpf(1.0, float(punch_damage), _punch_power))))
+		e.take_hit(dir, dmg)
 
 		rig.hit_impact(1.0)
 		_play_hit_sound("hit_heavy", e.global_position, 3.0)
@@ -925,10 +970,8 @@ func _spin_hits_check() -> void:
 				continue
 			_spin_hits[e] = _spin_t
 
-			var dir: Vector3 = e.global_position - player.global_position
-			dir.y = 0.0
-			if dir.length() > 0.01:
-				e.take_hit(dir.normalized(), spin_damage, true)   # attaque réaction
+			var dir: Vector3 = _hit_dir(e)
+			e.take_hit(dir, spin_damage, true)   # attaque réaction
 			_play_punch_sound(e.global_position, -3.0)
 			_sparks.burst(fist.global_position, dir)
 			_shake(spin_shake)
@@ -997,7 +1040,7 @@ func _process_slam(delta: float) -> void:
 	if not _slam_impacted:
 		if held:
 			_slam_target.global_position = hands
-		if t >= rig.slam_strike_end:
+		if t >= rig.slam_impact_time():
 			_slam_impact(hands)
 
 	if t >= 1.0:
@@ -1139,7 +1182,7 @@ func get_available_action() -> String:
 func _reaction_target():
 	if is_spinning or is_slamming or is_charging or is_punching or player.is_dodging or _step != 0:
 		return null
-	if not player.controls_enabled:
+	if not player.controls_enabled or player.is_dead():
 		return null
 	return _find_stunned_nearby()
 

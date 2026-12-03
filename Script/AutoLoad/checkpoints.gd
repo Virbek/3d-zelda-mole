@@ -24,6 +24,9 @@ var dungeon_progress: Dictionary = {}
 var _saved_progress: Dictionary = {}
 var _saved_inventory: Dictionary = {}
 var _has_save: bool = false
+## Vrai pendant le fondu / rechargement : une 2e demande (mort pendant le
+## fondu, « Recommencer » du menu pause) rechargerait la scène deux fois.
+var _respawning: bool = false
 
 var _overlay: ColorRect
 
@@ -59,10 +62,12 @@ func new_game() -> void:
 	position = Vector3.ZERO
 	has_checkpoint = false
 	dungeon_progress = {}
-	_saved_progress = {}
-	_saved_inventory = {}
-	_has_save = false
 	Inventory.reset()
+	# Sauvegarde « vide » : une mort avant le premier checkpoint remet la
+	# partie à zéro au lieu de garder ce qui a été ramassé entre-temps.
+	_saved_progress = {}
+	_saved_inventory = Inventory.snapshot()
+	_has_save = true
 	_overlay.color.a = 0.0
 
 
@@ -75,6 +80,9 @@ func _restore_save() -> void:
 
 
 func respawn() -> void:
+	if _respawning:
+		return
+	_respawning = true
 	var fade_out := create_tween()
 	fade_out.tween_property(_overlay, "color:a", 1.0, fade_out_time)
 	await fade_out.finished
@@ -85,3 +93,4 @@ func respawn() -> void:
 
 	var fade_in := create_tween()
 	fade_in.tween_property(_overlay, "color:a", 0.0, fade_in_time)
+	_respawning = false

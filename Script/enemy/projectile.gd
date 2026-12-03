@@ -170,8 +170,7 @@ func _on_area_entered(area: Area3D) -> void:
 	if area.has_method("take_damage"):
 		var dir: Vector3 = area.global_position - global_position
 		dir.y = 0.0
-		if dir.length() > 0.01:
-			area.take_damage(damage, dir.normalized())
+		area.take_damage(damage, dir.normalized() if dir.length() > 0.01 else direction)
 
 	_pop()
 

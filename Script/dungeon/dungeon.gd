@@ -103,6 +103,13 @@ signal room_changed(cell: Vector2i)
 		door_height = v
 		queue_preview()
 
+@export_group("Fuite finale")
+## Scène chargée au bout du couloir de fuite (la grotte suivante).
+## Vide : écran « À suivre… » puis retour au menu principal.
+@export_file("*.tscn") var escape_next_scene: String = ""
+@export var escape_length: float = 100.0
+@export var escape_width: float = 4.5
+
 @export_group("Transition")
 @export var transition_time: float = 0.6
 @export var entry_depth: float = 1.8      ## distance parcourue dans la nouvelle salle après la porte
@@ -619,6 +626,12 @@ func _room_at(p: Vector3) -> Variant:
 func _enter_first_room() -> void:
 	if _rooms.is_empty():
 		return
+	# Mort pendant la fuite : on la reprend au début du couloir
+	if Inventory.has_flag(ESCAPE_FLAG):
+		_ready_done = true
+		_start_escape(false)
+		_fade_node(_music_base, music_explore_db, music_start_fade_in)
+		return
 	var start_room: DungeonRoom = _rooms[_start]
 	if not Checkpoints.has_checkpoint:
 		Checkpoints.set_checkpoint(start_room.global_position + Vector3.UP)
@@ -833,21 +846,109 @@ func _on_boss_thrown(room: DungeonRoom) -> void:
 			_closed.erase(d)
 
 
-## Le joueur passe la brèche ouverte par le boss : il s'avance dans la
-## lumière, l'écran blanchit puis noircit, et « FIN » s'affiche.
+## Le joueur passe la brèche ouverte par le boss : la lumière du dehors
+## l'éblouit, et il se retrouve dans le couloir de fuite (EscapeCorridor),
+## où tout s'effondre derrière lui. Au bout : la grotte suivante.
 var _ending: bool = false
+var _escaping: bool = false
+var _escape: EscapeCorridor = null
 const MAIN_MENU := "res://MainMenu.tscn"
+## Mémorisé dans l'inventaire (et donc dans la sauvegarde du checkpoint
+## posé à l'entrée du couloir) : une mort fait reprendre la fuite.
+const ESCAPE_FLAG := "dungeon_escape"
+
 
 func _on_exit_reached() -> void:
+	_start_escape(true)
+
+
+## from_breach : arrivée par la brèche (flash blanc). Sinon, reprise après
+## une mort : le joueur est placé directement au début du couloir.
+func _start_escape(from_breach: bool) -> void:
+	if _escaping:
+		return
+	_escaping = true
+	_transitioning = true   # le Dungeon ne cherche plus de salle courante
+
+	_escape = EscapeCorridor.new()
+	_escape.name = "EscapeCorridor"
+	_escape.length = escape_length
+	_escape.width = escape_width
+	_escape.wall_height = wall_height
+	_escape.floor_color = floor_color
+	_escape.wall_color = wall_color
+	_escape.pillar_color = pillar_color
+	_escape.player = player
+	add_child(_escape)
+	# Loin à l'est de toutes les salles : rien ne se chevauche
+	var far_x: float = 0.0
+	for cell in _rooms:
+		far_x = maxf(far_x, (_rooms[cell] as DungeonRoom).position.x)
+	_escape.position = Vector3(far_x + room_size.x * 3.0, 0.0, 0.0)
+	_escape.build()
+	_escape.finished.connect(_on_escape_finished)
+
+	var flash: ColorRect = null
+	if from_breach:
+		if player.has_method("start_auto_walk"):
+			player.start_auto_walk(Vector3.RIGHT)
+		var layer := CanvasLayer.new()
+		layer.layer = 95
+		add_child(layer)
+		flash = ColorRect.new()
+		flash.color = Color(1.0, 0.93, 0.8, 0.0)
+		flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+		flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(flash)
+		var t_in := create_tween()
+		t_in.tween_property(flash, "color:a", 1.0, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+		await t_in.finished
+		if player.has_method("stop_auto_walk"):
+			player.stop_auto_walk()
+
+	# On quitte les salles : plus rien n'y est actif ni visible
+	if _rooms.has(_current):
+		(_rooms[_current] as DungeonRoom).deactivate()
+	for c in _rooms:
+		(_rooms[c] as DungeonRoom).set_veil(1.0, Vector3.RIGHT)
+	_closed.clear()
+
+	player.global_position = _escape.arrival_point()
+	player.velocity = Vector3.ZERO
+	player.rotation.y = 0.0   # face au nord, vers la sortie
+	var rig: Node = player.get_node_or_null("Rig")
+	if rig != null and rig.has_method("snap_to_player"):
+		rig.call("snap_to_player")
+	if camera_rig != null and camera_rig.has_method("set_bounds"):
+		camera_rig.set_bounds(_escape.get_bounds(), true)
+	# Une mort dans le couloir fait reprendre ici, pas avant le boss
+	Inventory.set_flag(ESCAPE_FLAG)
+	Checkpoints.set_checkpoint(_escape.arrival_point())
+	_set_combat_music(true)
+
+	if flash != null:
+		var t_out := create_tween()
+		t_out.tween_interval(0.25)
+		t_out.tween_property(flash, "color:a", 0.0, 0.8)
+		t_out.tween_callback(flash.get_parent().queue_free)
+	_escape.begin()
+
+
+## Bout du couloir : la grotte suivante, ou « À suivre… » tant qu'elle
+## n'existe pas.
+func _on_escape_finished() -> void:
 	if _ending:
 		return
 	_ending = true
-	_transitioning = true
 	if player.has_method("start_auto_walk"):
-		player.start_auto_walk(Vector3.RIGHT)
+		player.start_auto_walk(Vector3.FORWARD)
 	if _music_tween != null and _music_tween.is_valid():
 		_music_tween.kill()
+	var has_next: bool = escape_next_scene != "" and ResourceLoader.exists(escape_next_scene)
+	_play_ending(["À suivre…", 90, Color("#f0c27a")], ["Une nouvelle grotte vous attend", 36, Color("#e8dcc8")], has_next)
 
+
+func _play_ending(title: Array, subtitle: Array, to_next: bool) -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 95
 	add_child(layer)
@@ -863,7 +964,7 @@ func _on_exit_reached() -> void:
 	box.modulate.a = 0.0
 	layer.add_child(box)
 	var font: Font = load("res://Font/SairaStencilOne.ttf") as Font
-	for line in [["FIN", 120, Color("#f0c27a")], ["Merci d'avoir joué !", 40, Color("#e8dcc8")]]:
+	for line in ([] if to_next else [title, subtitle]):
 		var l := Label.new()
 		l.text = line[0]
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -880,6 +981,14 @@ func _on_exit_reached() -> void:
 		if player.has_method("stop_auto_walk"):
 			player.set_auto_walk_dir(Vector3.ZERO)
 	)
+	if to_next:
+		# Grotte suivante : on y entre directement, depuis le noir
+		t.tween_callback(func() -> void:
+			get_tree().paused = false
+			Engine.time_scale = 1.0
+			get_tree().change_scene_to_file(escape_next_scene)
+		)
+		return
 	t.tween_property(box, "modulate:a", 1.0, 1.0)
 	# Puis retour au menu principal
 	t.tween_interval(3.5)

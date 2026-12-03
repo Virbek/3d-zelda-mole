@@ -40,6 +40,9 @@ signal died
 @export_group("Amorçage")
 @export var prime_time: float = 0.45     ## il se gonfle avant d'exploser
 @export var prime_scale: float = 1.55
+## Taille de l'ennemi : tout le corps (modèle, collisions, zones de coup)
+## est mis à l'échelle ; les barres de vie gardent leur taille à l'écran.
+@export var size_scale: float = 1.4
 
 @export_group("Recul")
 @export var knockback_force: float = 4.0   ## recul d'un coup léger : faible, pour pouvoir enchaîner
@@ -82,6 +85,8 @@ func _ready() -> void:
 		return
 
 	health = max_health
+	_apply_size()
+	trigger_range *= lerpf(1.0, size_scale, 0.6)   # il s'amorce un peu plus loin, à sa taille
 	_base_scale = mesh.scale
 	_hit_react = HitReaction.attach(mesh)
 	var base := mesh.get_active_material(0)
@@ -90,6 +95,9 @@ func _ready() -> void:
 	_base_color = _mat.albedo_color
 
 	health_bar.set_ratio(1.0)
+	var shadow := ContactShadow.new()
+	shadow.radius = 0.6
+	add_child(shadow)
 
 
 func _physics_process(delta: float) -> void:
@@ -299,3 +307,13 @@ func _ground_y() -> float:
 	q.exclude = [get_rid()]
 	var hit := space.intersect_ray(q)
 	return hit.position.y + 0.02 if not hit.is_empty() else global_position.y
+
+
+## Agrandit tout l'ennemi d'un coup (même principe que le corps à corps).
+func _apply_size() -> void:
+	if is_equal_approx(size_scale, 1.0):
+		return
+	scale = Vector3.ONE * size_scale
+	for bar in [get_node_or_null("HealthBar"), get_node_or_null("StunBar")]:
+		if bar != null:
+			(bar as Node3D).scale /= size_scale

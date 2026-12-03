@@ -1,0 +1,14 @@
+[gd_resource type="Resource" script_class="PunchAnimation" format=3]
+
+[ext_resource type="Script" path="res://Script/player/punch_animation.gd" id="1_qml7c"]
+
+[resource]
+script = ExtResource("1_qml7c")
+times = PackedFloat32Array(0, 0.25, 0.4, 0.6, 0.8, 1)
+hands = PackedVector3Array(0.82841665, 0.060000002, 0.089764595, 0.60288084, 0.05, 0.93258, 0.85740465, 0.05, -0.30034542, 0.26198047, 0.05, -1.1273298, -0.82815886, -0.34, -1.1480666, 0.8085883, -0.16, 0.14490414)
+hands_l = PackedVector3Array(-0.82841665, 0.060000002, 0.089764595, -0.60288084, 0.05, 0.93258, -0.85740465, 0.05, -0.30034542, -0.26198047, 0.05, -1.1273298, 0.8825437, -0.16, -0.9755912, -0.8085883, -0.16, 0.14490414)
+yaws = PackedFloat32Array(-1, -31, -10, 15, 37, -1)
+leans = PackedFloat32Array(0, -2, -1, 1, 1, 1)
+rolls = PackedFloat32Array(0, 0, 0, 0, 0, 0)
+shifts = PackedVector3Array(0, 0, 0, 0, 0, 0.12, 0, 0, 0.12, 0, 0, 0.08, 0, 0, 0.08, 0, 0, 0.08)
+eases = PackedInt32Array(0, 1, 0, 0, 0, 0)

@@ -251,7 +251,7 @@ func _convert_legacy() -> void:
 		"map": "",
 		"rooms": empty_rooms,
 	})
-	_msg_text("Chaque salle a maintenant son propre contenu. Les fichiers de data/dungeon/ ne sont plus utilisés par ce donjon.")
+	_msg_text("Chaque salle a maintenant son propre contenu. Les anciennes salles partagées ne sont plus utilisées par ce donjon.")
 
 
 func _on_history_changed() -> void:

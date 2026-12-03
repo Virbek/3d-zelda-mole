@@ -29,6 +29,10 @@ uniform float rim_width : hint_range(0.0, 1.0) = 0.5;
 // texture). Réservé aux objets fixes : sur un objet qui bouge, le motif
 // glisserait. Activé par ToonBuilder.toon_material(..., grime = true).
 uniform float grime : hint_range(0.0, 1.0) = 0.0;
+
+// Éclair d'impact : 1 = blanc pur (lumière comprise), 0 = rendu normal.
+// Piloté par HitFlash au moment où un coup touche.
+uniform float hit_flash : hint_range(0.0, 1.0) = 0.0;
 varying vec3 v_world;
 
 void vertex() {
@@ -73,7 +77,8 @@ void fragment() {
 		float grain = floor(vnoise(v_world * 7.0) * 3.0) / 2.0;
 		col *= mix(1.0, 0.9 + 0.14 * grain, grime);
 	}
-	ALBEDO = col;
+	ALBEDO = mix(col, vec3(1.0), hit_flash);
+	EMISSION = vec3(hit_flash);
 }
 
 void light() {

@@ -188,6 +188,9 @@ var _rematch_split: bool = false     ## le seuil de la revanche est passé
 var _pounds_done: int = 0
 
 
+var _hit_flash: HitFlash = null   ## éclair blanc à l'impact
+
+
 func _ready() -> void:
 	add_to_group("enemy")
 	add_to_group("boss")
@@ -222,6 +225,11 @@ func _ready() -> void:
 		_model.scale = Vector3.ONE / maxf(mesh.scale.y, 0.001)
 		_model.position.y = _mesh_local_bottom
 		mesh.mesh = null
+
+	_hit_flash = HitFlash.new(mesh)
+	var shadow := ContactShadow.new()
+	shadow.radius = 1.6
+	add_child(shadow)
 
 	# Revanche : directement les coups de la phase 2, déjà rouge
 	if rematch:
@@ -462,7 +470,7 @@ func _landed(_delta: float) -> void:
 	if _jumps_left > 0:
 		var delay: float = p2_chain_delay if _phase >= 1 else chain_delay
 		if delay > 0.0:
-			await get_tree().create_timer(delay).timeout
+			await get_tree().create_timer(delay, false).timeout
 		if state == State.LANDED:
 			_start_jump()
 	else:
@@ -591,6 +599,8 @@ func take_hit(direction: Vector3, damage: int = damage_per_hit, _breaks_stun: bo
 
 	health = maxi(health - damage, 0)
 	health_changed.emit(health, max_health)
+	if _hit_flash != null:
+		_hit_flash.play(self)
 
 	if health <= 0:
 		if rematch:

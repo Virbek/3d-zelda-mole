@@ -1,4 +1,4 @@
-extends CharacterBody3D
+extends EnemyBase
 
 ## Ennemi chargeur : le BOUSIER DES DUNES. Repère le joueur, approche, marque
 ## un temps d'arrêt visible (télégraphe), fonce en ligne droite en poussant
@@ -16,30 +16,14 @@ extends CharacterBody3D
 ## Il se déplace vers la capsule du joueur (stable) mais frappe sa HurtBox de
 ## torse (Area3D du groupe "player_hurt"). Viser le torse pour la navigation
 ## le ferait zigzaguer, puisque le buste oscille à chaque pas.
-
-enum State { IDLE, CHASE, TELEGRAPH, CHARGE, RECOVER, HURT, STUNNED, DEAD, FLEE, BUILD, GRABBED }
-
-signal died
-
-@export var player_path: NodePath
-
-@export_group("Vie")
-@export var max_health: int = 5
-@export var damage_per_hit: int = 1
+##
+## Vie, recul, étourdissement, saisie et mort : voir EnemyBase.
 
 @export_group("Détection")
-## Vrai : attaque le joueur dès son apparition et ne lâche jamais (tous les
-## ennemis d'une salle se battent). Faux : portées detect_range / lose_range.
-@export var always_aggro: bool = true
-@export var detect_range: float = 9.0      ## distance d'éveil
-@export var lose_range: float = 13.0       ## distance d'abandon (plus grande : hystérésis)
 @export var charge_range: float = 14.0     ## distance à laquelle il déclenche sa charge (de loin)
-@export var lose_time: float = 4.0         ## délai avant abandon hors de portée
 
 @export_group("Déplacement")
 @export var chase_speed: float = 2.6
-@export var turn_speed: float = 6.0
-@export var gravity: float = 20.0
 
 @export_group("Charge")
 @export var telegraph_time: float = 0.6   ## temps d'arrêt avant de foncer
@@ -63,6 +47,9 @@ signal died
 @export_group("Bousier et boulet")
 ## Apparence de bousier (sinon la capsule grise d'origine) et cycle du boulet.
 @export var use_dung_beetle: bool = true
+## Taille de l'ennemi : tout le corps (modèle, collisions, zones de coup)
+## est mis à l'échelle ; les barres de vie gardent leur taille à l'écran.
+@export var size_scale: float = 1.4
 @export var start_with_ball: bool = true
 @export var ball_bar_margin: float = 0.45   ## écart à l'écran entre le haut du boulet et la barre de vie
 @export var beetle_scale: float = 0.7        ## taille du bousier (1 = modèle d'origine)
@@ -81,71 +68,18 @@ signal died
 @export var circle_speed: float = 2.2
 @export var circle_dir: float = 1.0        ## 1 ou -1, tiré au sort au démarrage
 
-@export_group("Recul")
-@export var knockback_force: float = 3.5   ## recul d'un coup léger : faible, pour pouvoir enchaîner
-## Multiplicateur max du recul pour un coup lourd (dégâts > damage_per_hit)
-@export var heavy_knockback_mult: float = 2.5
-@export var knockback_damping: float = 8.0
-@export var hurt_time: float = 0.28
-
 @export_group("Flash")
-@export var flash_color := Color(1.0, 0.15, 0.15)
 @export var telegraph_color := Color(1.0, 0.55, 0.1)
-@export var flash_count: int = 3
-@export var flash_duration: float = 0.4
-
-@export_group("Mort")
-@export var death_time: float = 0.45
-@export var death_launch: float = 1.6
-
-@export_group("Étourdissement")
-@export var stun_duration: float = 1.0
-@export var stun_color := Color(0.25, 1.0, 0.35)
-@export var stun_wobble: float = 0.12   ## amplitude du vacillement
-@export var stun_hits_required: int = 4     ## nombre de coups pour étourdir
-@export var stun_drain_delay: float = 0.6   ## temps sans coup avant que la jauge commence à redescendre
-@export var stun_drain_rate: float = 0.8    ## coups perdus par seconde, une fois la latence passée
-## Ce que déclenche la commande réaction une fois étourdi. "whirl" : la taupe
-## l'attrape et tourne sur elle-même en le tenant à bout de bras ; il frappe
-## les ennemis autour et meurt à la fin.
-@export var reaction: String = "whirl"
-
-var player: CharacterBody3D = null
-@onready var mesh: MeshInstance3D = $MeshInstance3D
-@onready var health_bar: Node3D = $HealthBar
-@onready var stun_bar: Node3D = get_node_or_null("StunBar")
-@onready var hurt_box: Area3D = $HurtBox
-@onready var attack_box: Area3D = $AttackBox
-
-var state: State = State.IDLE
-var health: int
 
 var _aggro: bool = false
 var _lose_t: float = 0.0
 
-var _t: float = 0.0                  ## temps passé dans l'état courant
-var _cooldown: float = 0.0
 var _charge_dir := Vector3.ZERO
 var _charge_start := Vector3.ZERO
 var _charge_reach: float = 0.0   ## charge_distance, éventuellement raccourcie par un mur détecté au télégraphe
-var _knockback := Vector3.ZERO
 var _hit_player := false             ## un seul dégât par charge
-var _charge_zone: Node3D = null       ## un seul dégât par charge
-var _stun_bar: float = 0.0
-var _stun_idle_t: float = 0.0
-var _stun_frame: int = -1             ## frame physique où l'étourdissement a commencé
-
-var _stun_base_y: float = 0.0
-var _saved_layers := Vector3i.ZERO    ## corps (calque, masque) et HurtBox (calque) pendant la saisie
+var _charge_zone: Node3D = null       ## couloir affiché au sol pendant l'annonce
 var _ball_hit_player: bool = false    ## le boulet s'est cassé sur le joueur, pas sous ses coups
-var _engine: Node = null    ## moteur du dozer au ralenti, en boucle
-
-var _mat: StandardMaterial3D
-var _base_color: Color
-var _base_scale := Vector3.ONE
-var _hit_react: HitReaction = null
-var _flash_tween: Tween
-var _tele_tween: Tween
 
 var _model: DozerModel = null
 var _ball: SandBall = null
@@ -157,24 +91,18 @@ var _health_bar_home := Vector3.ZERO    ## position d'origine (scène) des barre
 var _stun_bar_home := Vector3.ZERO
 
 
-func _ready() -> void:
-	player = get_node_or_null(player_path)
-	if player == null:
-		push_warning("%s : player introuvable" % name)
-		set_physics_process(false)
-		return
-	add_to_group("enemy")
-	health = max_health
-	_base_scale = mesh.scale
-	_hit_react = HitReaction.attach(mesh)
-	_stun_base_y = mesh.position.y
-	_mat = mesh.get_active_material(0).duplicate()
-	mesh.material_override = _mat
-	_base_color = _mat.albedo_color
+## Réglages propres au chargeur (EnemyBase sert les mêmes champs à tous)
+func _init() -> void:
+	max_health = 5
+	detect_range = 9.0
+	lose_range = 13.0
+	turn_speed = 6.0
+	reaction = "whirl"
+	contact_shadow_radius = 0.9
 
-	health_bar.set_ratio(1.0)
-	attack_box.monitoring = false
 
+func _setup() -> void:
+	_apply_size()
 	circle_dir = 1.0 if randf() > 0.5 else -1.0
 
 	_health_bar_home = health_bar.position
@@ -182,22 +110,11 @@ func _ready() -> void:
 		_stun_bar_home = stun_bar.position
 	if use_dung_beetle:
 		_setup_dung_beetle()
-		_engine = Sfx.attach_loop("dozer_engine", self, -12.0)
+		_loop_sound = Sfx.attach_loop("dozer_engine", self, -12.0)
 	_last_pos = global_position
 
 
-func _physics_process(delta: float) -> void:
-	_t += delta
-	if _cooldown > 0.0:
-		_cooldown = maxf(_cooldown - delta, 0.0)
-
-	if state != State.STUNNED and state != State.DEAD and _stun_bar > 0.0:
-		_stun_idle_t += delta
-		if _stun_idle_t >= stun_drain_delay:
-			_stun_bar = maxf(_stun_bar - stun_drain_rate * delta, 0.0)
-			if stun_bar != null:
-				stun_bar.set_ratio(_stun_bar / float(stun_hits_required))
-
+func _state_process(delta: float) -> void:
 	match state:
 		State.IDLE:
 			_idle(delta)
@@ -209,24 +126,43 @@ func _physics_process(delta: float) -> void:
 			_charge(delta)
 		State.RECOVER:
 			_recover(delta)
-		State.HURT:
-			_hurt(delta)
-		State.STUNNED:
-			_stunned(delta)
 		State.FLEE:
 			_flee(delta)
 		State.BUILD:
 			_build_ball(delta)
-		State.DEAD, State.GRABBED:
-			return
-
-	_apply_gravity(delta)
-	move_and_slide()
 
 
-func _set_state(next: State) -> void:
-	state = next
-	_t = 0.0
+# ---------------------------------------------------------------- CROCHETS D'ENEMYBASE
+
+func _is_machine() -> bool:
+	return _model != null
+
+
+## Coup, étourdissement ou mort : la charge annoncée disparaît avec le reste.
+func _interrupt_attack() -> void:
+	super()
+	if _charge_zone != null and is_instance_valid(_charge_zone):
+		_charge_zone.queue_free()
+		_charge_zone = null
+
+
+## Frappé pendant le façonnage : le boulet en cours lui échappe et se casse
+## (et il est étourdi, voir _on_ball_broken).
+func _before_knockback() -> bool:
+	if state == State.BUILD and _ball != null and _ball.is_present():
+		_ball.shatter()
+		if state == State.STUNNED:
+			return false
+	return true
+
+
+func _on_death() -> void:
+	if _ball != null and _has_ball:
+		_ball.shatter()
+
+
+func is_threatening() -> bool:
+	return state == State.TELEGRAPH or state == State.CHARGE
 
 
 # ---------------------------------------------------------------- ÉTATS
@@ -375,49 +311,7 @@ func _recover(delta: float) -> void:
 		_set_state(State.CHASE)
 
 
-func _hurt(delta: float) -> void:
-	velocity.x = _knockback.x
-	velocity.z = _knockback.z
-	_knockback *= exp(-knockback_damping * delta)
-
-	# Sans ça, un velocity.y accumulé pendant la charge pousse l'ennemi
-	# dans le sol pendant que le recul l'envoie sur le côté.
-	if is_on_floor() and velocity.y < 0.0:
-		velocity.y = 0.0
-
-	if _t >= hurt_time:
-		_set_state(State.CHASE)
-
-
-func _apply_gravity(delta: float) -> void:
-	if is_on_floor():
-		velocity.y = 0.0
-	else:
-		velocity.y -= gravity * delta
-
-
 # ---------------------------------------------------------------- OUTILS
-
-func _distance_to_player() -> float:
-	var v: Vector3 = player.global_position - global_position
-	v.y = 0.0
-	return v.length()
-
-
-func _dir_to_player() -> Vector3:
-	var v: Vector3 = player.global_position - global_position
-	v.y = 0.0
-	if v.length() < 0.01:
-		return -global_transform.basis.z
-	return v.normalized()
-
-
-func _face(dir: Vector3, delta: float) -> void:
-	if dir.length() < 0.01:
-		return
-	var target := atan2(-dir.x, -dir.z)
-	rotation.y = lerp_angle(rotation.y, target, turn_speed * delta)
-
 
 func _start_telegraph() -> void:
 	if _tele_tween != null and _tele_tween.is_running():
@@ -467,8 +361,6 @@ func _spawn_charge_zone() -> void:
 ## capsule : c'est le buste visible qui encaisse.
 ## _hit_player garantit un seul dégât par charge, sans quoi un ennemi qui
 ## traverse le joueur lui inflige des dégâts à chaque frame de contact.
-## Le joueur se prend la charge ? On cherche sa HurtBox de torse, pas sa
-## capsule : c'est le buste visible qui encaisse.
 ## Renvoie true si le contact a eu lieu — la charge s'arrête alors net,
 ## avec un recul, plutôt que de continuer à pousser dans le joueur.
 func _check_charge_hit() -> bool:
@@ -497,8 +389,7 @@ func _check_charge_hit() -> bool:
 
 		var dir: Vector3 = area.global_position - global_position
 		dir.y = 0.0
-		if dir.length() > 0.01:
-			area.take_damage(charge_damage, dir.normalized())
+		area.take_damage(charge_damage, dir.normalized() if dir.length() > 0.01 else _charge_dir)
 		_hit_player = true
 		_end_charge_with_recoil()
 		return true
@@ -565,10 +456,7 @@ func _cancel_charge() -> void:
 		_tele_tween.kill()
 	_mat.albedo_color = _base_color
 	mesh.scale = _base_scale
-	if _charge_zone != null and is_instance_valid(_charge_zone):
-		_charge_zone.queue_free()
-		_charge_zone = null
-	AttackToken.release(self)
+	_interrupt_attack()
 	_cooldown = charge_cooldown * 0.5
 	_set_state(State.CHASE)
 
@@ -596,7 +484,7 @@ func _setup_dung_beetle() -> void:
 	# télégraphe, des secousses et du vacillement d'étourdissement.
 	_model = DozerModel.new()
 	mesh.add_child(_model)
-	_model.position.y = -_stun_base_y   # pattes au sol
+	_model.position.y = -_mesh_rest_y   # pattes au sol
 	_model.scale = Vector3.ONE * beetle_scale
 	mesh.mesh = null
 
@@ -652,11 +540,7 @@ func _on_ball_broken() -> void:
 
 ## Annule proprement annonce / charge en cours (zone au sol, boîte d'attaque).
 func _cancel_charge_state() -> void:
-	attack_box.monitoring = false
-	AttackToken.release(self)
-	if _charge_zone != null and is_instance_valid(_charge_zone):
-		_charge_zone.queue_free()
-		_charge_zone = null
+	_interrupt_attack()
 	mesh.scale = _base_scale
 
 
@@ -750,205 +634,11 @@ func _place_bars_above_ball() -> void:
 		stun_bar.global_position = target + (to_global(_stun_bar_home) - home)
 
 
-# ---------------------------------------------------------------- DÉGÂTS
-
-## damage a une valeur par défaut : les coups normaux appellent take_hit(dir),
-## le dash chargé passe ses propres dégâts.
-func take_hit(direction: Vector3, damage: int = damage_per_hit, breaks_stun: bool = false) -> void:
-	if state == State.DEAD:
+## Agrandit tout l'ennemi d'un coup (même principe que le corps à corps).
+func _apply_size() -> void:
+	if is_equal_approx(size_scale, 1.0):
 		return
-
-	health -= damage
-	health_bar.set_ratio(float(health) / float(max_health))
-
-	if health <= 0:
-		_die(direction)
-		return
-
-	# Recul visible : plus marqué pour un coup lourd
-	_hit_react.play(direction, clampf(float(damage) / float(maxi(damage_per_hit, 1)), 1.0, 2.0))
-
-	# Étourdi, il encaisse sans se réveiller : seule l'attaque réaction
-	# (finisher / toupie, breaks_stun = true) met fin à l'étourdissement.
-	if state == State.STUNNED and not breaks_stun:
-		return
-
-	# Frappé pendant le façonnage : le boulet en cours lui échappe et se casse
-	# (et il est étourdi, voir _on_ball_broken)
-	if state == State.BUILD and _ball != null and _ball.is_present():
-		_ball.shatter()
-		if state == State.STUNNED:
-			return
-
-	# Une charge interrompue par un coup : c'est la récompense du joueur
-	attack_box.monitoring = false
-	AttackToken.release(self)
-	mesh.scale = _base_scale
-	mesh.rotation.z = 0.0
-	mesh.position.y = _stun_base_y
-
-	if _charge_zone != null and is_instance_valid(_charge_zone):
-		_charge_zone.queue_free()
-		_charge_zone = null
-
-	# Coups légers : petit recul, l'ennemi reste à portée du combo.
-	# Coups lourds (finisher, poing chargé) : recul proportionnel aux dégâts.
-	var heavy: float = clampf(float(damage) / float(maxi(damage_per_hit, 1)), 1.0, heavy_knockback_mult)
-	_knockback = direction * knockback_force * heavy
-	_set_state(State.HURT)
-	_flash()
-
-
-func _flash() -> void:
-	if _flash_tween != null and _flash_tween.is_running():
-		_flash_tween.kill()
-	if _tele_tween != null and _tele_tween.is_running():
-		_tele_tween.kill()
-
-	var step: float = flash_duration / (flash_count * 2)
-	_flash_tween = create_tween()
-	for i in flash_count:
-		_flash_tween.tween_property(_mat, "albedo_color", flash_color, step * 0.4)
-		_flash_tween.tween_property(_mat, "albedo_color", _base_color, step * 1.6)
-
-
-func _die(direction: Vector3) -> void:
-	if _hit_react != null:
-		_hit_react.stop()
-	Sfx.play("machine_death" if _model != null else "enemy_death", global_position)
-	Sfx.stop_loop(_engine)
-	_engine = null
-	_set_state(State.DEAD)
-	died.emit()
-	if _ball != null and _has_ball:
-		_ball.shatter()
-	# On coupe toutes les interactions immédiatement
-	hurt_box.monitorable = false
-	attack_box.monitoring = false
-	set_collision_layer_value(1, false)
-	health_bar.visible = false
-	velocity = Vector3.ZERO
-	AttackToken.release(self)
-
-	if _flash_tween != null and _flash_tween.is_running():
-		_flash_tween.kill()
-	if _tele_tween != null and _tele_tween.is_running():
-		_tele_tween.kill()
-	_mat.albedo_color = flash_color
-
-	var away: Vector3 = global_position + direction * death_launch + Vector3.UP * 0.4
-
-	var d := create_tween().set_parallel(true)
-	d.tween_property(self, "global_position", away, death_time)\
-		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
-	d.tween_property(mesh, "scale", Vector3(1.3, 0.05, 1.3), death_time)\
-		.set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_BACK)
-	d.tween_property(_mat, "albedo_color:a", 0.0, death_time)
-
-	await d.finished
-	queue_free()
-
-## Rempli par le joueur à chaque coup reçu (1 par défaut) ; une fois le
-## quota atteint, déclenche l'étourdissement tout seul. Le compteur se
-## remet à zéro à chaque coup — c'est ce qui redonne du temps avant que
-## la jauge ne commence réellement à redescendre.
-func add_stun(amount: float = 1.0) -> void:
-	if state == State.DEAD or state == State.STUNNED or state == State.GRABBED:
-		return
-	_stun_bar = clampf(_stun_bar + amount, 0.0, float(stun_hits_required))
-	_stun_idle_t = 0.0
-	if stun_bar != null:
-		stun_bar.set_ratio(_stun_bar / float(stun_hits_required))
-	if _stun_bar >= float(stun_hits_required) - 0.15:
-		stun(stun_duration)
-
-
-## Ce que la commande réaction du joueur déclenche une fois cet ennemi
-## étourdi : "spin" pour la toupie, "finisher" pour le coup lourd ciblé.
-func get_reaction() -> String:
-	return reaction
-
-
-## Appelé par le joueur. Un ennemi étourdi est immobile et ouvert à la toupie.
-func stun(duration: float) -> void:
-	if state == State.DEAD or state == State.GRABBED:
-		return
-	Sfx.play("machine_stun" if _model != null else "stun", global_position)
-
-	_stun_frame = Engine.get_physics_frames()
-
-	_stun_bar = 0.0
-	_stun_idle_t = 0.0
-	if stun_bar != null:
-		stun_bar.set_ratio(0.0)
-
-	stun_duration = duration
-	attack_box.monitoring = false
-
-	
-	AttackToken.release(self)
-	mesh.scale = _base_scale
-	velocity = Vector3.ZERO
-	_cooldown = maxf(_cooldown, duration)
-
-	_set_state(State.STUNNED)
-
-	if _flash_tween != null and _flash_tween.is_running():
-		_flash_tween.kill()
-	if _tele_tween != null and _tele_tween.is_running():
-		_tele_tween.kill()
-	_mat.albedo_color = stun_color
-
-func _stunned(_delta: float) -> void:
-	velocity.x = 0.0
-	velocity.z = 0.0
-
-	mesh.position.y = _stun_base_y + sin(_t * 9.0) * stun_wobble * 0.3
-	mesh.rotation.z = sin(_t * 6.0) * stun_wobble
-
-	# Vert vif seulement à portée : le joueur sait sans ambiguïté quand cliquer
-	var d: float = _distance_to_player()
-	_mat.albedo_color = stun_color if d <= 3.0 else stun_color.darkened(0.45)
-
-	if _t >= stun_duration:
-		mesh.position.y = _stun_base_y
-		mesh.rotation.z = 0.0
-		_mat.albedo_color = _base_color
-		_set_state(State.CHASE)
-
-func is_stunned() -> bool:
-	return state == State.STUNNED
-
-
-## Le joueur l'attrape (réaction "whirl"). Il ne bouge plus, ne collisionne
-## plus et ne peut plus être frappé : c'est Combat qui le transporte.
-func begin_grab() -> bool:
-	if state != State.STUNNED:
-		return false
-	_saved_layers = Vector3i(collision_layer, collision_mask, hurt_box.collision_layer)
-	collision_layer = 0
-	collision_mask = 0
-	hurt_box.collision_layer = 0
-	velocity = Vector3.ZERO
-	mesh.position.y = _stun_base_y
-	mesh.rotation.z = 0.0
-	_mat.albedo_color = stun_color
-	_set_state(State.GRABBED)
-	return true
-
-
-## Relâché : il redevient un ennemi normal le temps du coup qui l'achève.
-func end_grab() -> void:
-	if state != State.GRABBED:
-		return
-	collision_layer = _saved_layers.x
-	collision_mask = _saved_layers.y
-	hurt_box.collision_layer = _saved_layers.z
-	_mat.albedo_color = _base_color
-	_set_state(State.HURT)
-
-
-## Vrai pendant que l'ennemi prépare ou porte une attaque. Lu par le HUD
-## pour signaler une menace hors de l'écran.
-func is_threatening() -> bool:
-	return state == State.TELEGRAPH or state == State.CHARGE
+	scale = Vector3.ONE * size_scale
+	for bar in [get_node_or_null("HealthBar"), get_node_or_null("StunBar")]:
+		if bar != null:
+			(bar as Node3D).scale /= size_scale
