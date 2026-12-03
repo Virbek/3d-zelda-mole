@@ -182,13 +182,7 @@ var _transitioning: bool = false
 var _ready_done: bool = false
 var _preview_pending: bool = false
 
-const MUSIC_SILENT_DB := -60.0
-const MUSIC_LAYERS := ["music_layer_1", "music_layer_2", "music_layer_3"]
-var _music_layers: Array[Node] = []   ## null si le fichier manque
-var _in_combat: bool = false
-var _music_tween: Tween = null
-var _music_base: Node = null           ## music_dungeon
-var _music_boss: Node = null           ## thème du boss en cours, null sinon
+var _music: DungeonMusic = null   ## musique et ambiance sonore (voir dungeon_music.gd)
 
 
 func _ready() -> void:
@@ -205,7 +199,8 @@ func _ready() -> void:
 
 	keys_changed.connect(_sync_door_keys)
 	_apply_ambiance()
-	_start_ambient_sound()
+	_music = DungeonMusic.new(self)
+	_music.start()
 	_build()
 	_restore_progress()
 	keys_changed.emit(keys)
@@ -234,133 +229,11 @@ func _apply_ambiance() -> void:
 	ambiance.apply_to(env, sun)
 
 
-## Fond sonore en boucle, en trois couches mixées bas. Enfants du donjon :
-## ils s'arrêtent avec la scène, pas de doublon après un rechargement.
-## Une couche dont le fichier manque est simplement ignorée.
-func _start_ambient_sound() -> void:
-	# Musique et couches démarrent dans la même frame et tournent toujours
-	# ensemble (couches muettes hors combat) : elles restent calées au temps près.
-	_make_native_loop("music_dungeon")
-	for key: String in MUSIC_LAYERS:
-		_make_native_loop(key)
-	# Démarre muette : le chargement de la scène (construction des salles,
-	# premiers rendus) prend du temps et on en entendait un bout. C'est
-	# _enter_first_room qui l'ouvre, ou la laisse muette pour la cinématique.
-	_music_base = Sfx.attach_loop("music_dungeon", self, MUSIC_SILENT_DB, false)
-	for key: String in MUSIC_LAYERS:
-		_music_layers.append(Sfx.attach_loop(key, self, MUSIC_SILENT_DB, false))
-
-	Sfx.attach_loop("amb_refinery", self, -4.0, false)
-	Sfx.attach_loop("amb_machines", self, -12.0, false)
-	Sfx.attach_loop("amb_insects", self, -14.0, false)
-
-
-## Boucle gérée par le flux lui-même, sans trou entre deux tours : la relance
-## par « finished » d'attach_loop ferait dériver les couches les unes des autres.
-## begin_sec > 0 : l'intro avant ce point n'est jouée qu'une fois.
-func _make_native_loop(key: String, begin_sec: float = 0.0) -> void:
-	var s: AudioStreamWAV = Sfx.sounds.get(key) as AudioStreamWAV
-	if s == null or s.loop_mode == AudioStreamWAV.LOOP_FORWARD:
-		return
-	var total: int = int(round(s.get_length() * s.mix_rate))
-	s.loop_begin = clampi(int(round(begin_sec * s.mix_rate)), 0, total - 1)
-	s.loop_end = total
-	s.loop_mode = AudioStreamWAV.LOOP_FORWARD
-
-
-## Combat : les couches de rythme entrent l'une après l'autre (pouls, course,
-## assaut). Salle vidée : elles s'effacent toutes, la musique continue seule.
-func _set_combat_music(on: bool) -> void:
-	if player != null:
-		player.set("in_combat", on)
-	if on == _in_combat:
-		return   # déjà dans le bon état (ex. réapparition dans une salle en combat)
-	_in_combat = on
-
-	if _music_tween != null and _music_tween.is_valid():
-		_music_tween.kill()
-	_music_tween = create_tween().set_parallel(true)
-
-	# Contre le boss, son thème joue seul : les couches restent muettes
-	var layers_on: bool = on and not is_instance_valid(_music_boss)
-	var count: int = 0
-	for i in _music_layers.size():
-		var p: Node = _music_layers[i]
-		if not is_instance_valid(p):
-			continue
-		if layers_on:
-			var db: float = music_layer_db[i] if i < music_layer_db.size() else -6.0
-			var delay: float = music_layer_delay[i] if i < music_layer_delay.size() else 0.0
-			_fade_loop(p, db, music_layer_fade_in, delay)
-		else:
-			_fade_loop(p, MUSIC_SILENT_DB, music_boss_fade_in if on else music_fade_time)
-		count += 1
-	if count == 0:
-		_music_tween.kill()   # un tween sans étape lève une erreur
-
-	if not on:
-		_stop_boss_music()
-
-
-## Le boss est annoncé : son thème part tout de suite (version énervée pour
-## la revanche), la musique du donjon et ses couches s'effacent.
+## Le boss est annoncé dans la salle courante : son thème part (voir DungeonMusic).
 func _on_boss_spawned(room: DungeonRoom, rematch: bool) -> void:
 	if room.cell != _current:
 		return
-	var key: String = "music_boss_rage" if rematch else "music_boss"
-	if not Sfx.sounds.has(key):
-		return
-	_stop_boss_music()
-	_make_native_loop(key, music_boss_rage_intro_sec if rematch else music_boss_intro_sec)
-	_music_boss = Sfx.attach_loop(key, self, MUSIC_SILENT_DB, false)
-	_fade_node(_music_boss, music_boss_db, music_boss_fade_in)
-	_fade_node(_music_base, MUSIC_SILENT_DB, music_boss_fade_in * 2.0)
-	if _in_combat:
-		# Boss arrivé en cours de combat (vague suivante) : on coupe les couches
-		_in_combat = false
-		_set_combat_music(true)
-
-
-## Fin du combat de boss (victoire, ou sortie de la salle) : le thème
-## s'efface puis est libéré, la musique du donjon revient.
-func _stop_boss_music() -> void:
-	if not is_instance_valid(_music_boss):
-		_music_boss = null
-		return
-	var old: Node = _music_boss
-	_music_boss = null
-	_fade_node(old, MUSIC_SILENT_DB, music_fade_time, true)
-	_fade_node(_music_base, music_explore_db, music_fade_time * 1.5)
-
-
-## Fondu propre à un lecteur : un nouveau fondu remplace le précédent.
-func _fade_node(p: Node, to_db: float, duration: float, free_after: bool = false) -> void:
-	if not is_instance_valid(p):
-		return
-	# has_meta d'abord : get_meta(clé, null) lève une erreur si la clé manque
-	# (un défaut null compte comme « pas de défaut »).
-	if p.has_meta("fade_tween"):
-		var prev: Variant = p.get_meta("fade_tween")
-		if prev is Tween and (prev as Tween).is_valid():
-			(prev as Tween).kill()
-	var t := create_tween()
-	t.tween_method(_set_loop_db.bind(p), float(p.get_meta("base_db", 0.0)), to_db, duration)
-	if free_after:
-		t.tween_callback(Sfx.stop_loop.bind(p))
-	p.set_meta("fade_tween", t)
-
-
-func _fade_loop(p: Node, to_db: float, duration: float, delay: float = 0.0) -> void:
-	var from_db: float = float(p.get_meta("base_db", 0.0))
-	_music_tween.tween_method(_set_loop_db.bind(p), from_db, to_db, duration).set_delay(delay)
-
-
-## Passe par base_db pour que le réglage de volume global reste respecté.
-## p en Variant : la boucle a pu être libérée pendant le fondu.
-func _set_loop_db(db: float, p: Variant) -> void:
-	if is_instance_valid(p):
-		p.set_meta("base_db", db)
-		p.set("volume_db", Sfx.master_volume_db + db)
+	_music.start_boss(rematch)
 
 
 # ---------------------------------------------------------------- CONSTRUCTION
@@ -630,7 +503,7 @@ func _enter_first_room() -> void:
 	if Inventory.has_flag(ESCAPE_FLAG):
 		_ready_done = true
 		_start_escape(false)
-		_fade_node(_music_base, music_explore_db, music_start_fade_in)
+		_music.fade_in_explore(music_start_fade_in)
 		return
 	var start_room: DungeonRoom = _rooms[_start]
 	if not Checkpoints.has_checkpoint:
@@ -650,15 +523,15 @@ func _enter_first_room() -> void:
 		add_child(intro)
 		intro.connect(&"finished", _on_intro_finished)
 		intro.call("play", start_room, player, camera_rig)
-	elif not is_instance_valid(_music_boss):
+	elif not _music.has_boss():
 		# Pas de cinématique (déjà vue, ou réapparition) : la musique monte
 		# maintenant que la scène est prête.
-		_fade_node(_music_base, music_explore_db, music_start_fade_in)
+		_music.fade_in_explore(music_start_fade_in)
 
 
 func _on_intro_finished() -> void:
-	if not is_instance_valid(_music_boss):
-		_fade_node(_music_base, music_explore_db, music_intro_fade_in)
+	if not _music.has_boss():
+		_music.fade_in_explore(music_intro_fade_in)
 
 
 ## Changement sans animation : premier affichage, réapparition, téléport.
@@ -679,11 +552,11 @@ func _snap_to(cell: Vector2i) -> void:
 func _activate(room: DungeonRoom) -> void:
 	# Nouvelle salle (ou réapparition) : un combat de boss en cours est fini.
 	# Si c'est encore sa salle, il est ré-annoncé et son thème repart.
-	if is_instance_valid(_music_boss):
-		_stop_boss_music()
-		_in_combat = false
+	if _music.has_boss():
+		_music.stop_boss()
+		_music.in_combat = false
 	var alive: int = room.activate(player.global_position)
-	_set_combat_music(alive > 0)
+	_music.set_combat(alive > 0)
 	# Toute salle où il y a un combat enferme le joueur jusqu'à la fin des
 	# vagues. Les portes à clé, elles, restent simplement verrouillées.
 	if alive > 0:
@@ -831,10 +704,10 @@ func _on_room_cleared(room: DungeonRoom) -> void:
 	if room.cell == _current:
 		# Salle vide dès l'entrée (aucun ennemi à faire apparaître) : elle est
 		# « nettoyée » sans combat, donc pas de ralenti de fin de combat.
-		if _in_combat:
+		if _music.in_combat:
 			_play_clear_feedback()
 		_reopen_closed()
-		_set_combat_music(false)
+		_music.set_combat(false)
 
 
 ## Fin de la revanche : la porte du bas de la salle du boss est condamnée,
@@ -924,7 +797,7 @@ func _start_escape(from_breach: bool) -> void:
 	# Une mort dans le couloir fait reprendre ici, pas avant le boss
 	Inventory.set_flag(ESCAPE_FLAG)
 	Checkpoints.set_checkpoint(_escape.arrival_point())
-	_set_combat_music(true)
+	_music.set_combat(true)
 
 	if flash != null:
 		var t_out := create_tween()
@@ -942,8 +815,7 @@ func _on_escape_finished() -> void:
 	_ending = true
 	if player.has_method("start_auto_walk"):
 		player.start_auto_walk(Vector3.FORWARD)
-	if _music_tween != null and _music_tween.is_valid():
-		_music_tween.kill()
+	_music.kill_layer_fades()
 	var has_next: bool = escape_next_scene != "" and ResourceLoader.exists(escape_next_scene)
 	_play_ending(["À suivre…", 90, Color("#f0c27a")], ["Une nouvelle grotte vous attend", 36, Color("#e8dcc8")], has_next)
 
