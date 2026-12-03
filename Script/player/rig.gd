@@ -372,9 +372,6 @@ var _punch_hit: bool = false       ## le poing a buté : il ne repart pas en ava
 @export var gauntlet_move_full_speed: float = 4.0
 ## Rotation sur l'axe du bras pendant le déplacement : -90 = pouces vers le bas
 @export var gauntlet_move_roll: float = -90.0
-var _gauntlet_r: Gauntlet = null
-var _trail_l: FistTrail = null
-var _trail_r: FistTrail = null
 
 @export_group("Bottes")
 @export var use_boots: bool = true          ## remplace les sphères des pieds par des bottes mécaniques
@@ -397,8 +394,7 @@ var _trail_r: FistTrail = null
 @export var tether_bow_out: float = 5.0     ## vitesse de retour à un fil tendu
 var _tethers: RigTethers = null   ## filaments électriques (voir rig_tethers.gd)
 var _boots: RigBoots = null       ## bottes mécaniques (voir rig_boots.gd)
-## [gantelet, côté, direction actuelle des jointures, roulis actuel en degrés]
-var _gauntlets: Array = []
+var _gauntlets: RigGauntlets = null   ## gantelets mécaniques (voir rig_gauntlets.gd)
 var _glow_mat: StandardMaterial3D = null
 var _glow_tween: Tween = null
 var _glow_base_scale := Vector3.ZERO
@@ -450,7 +446,7 @@ func _ready() -> void:
 		_hands.append(h)
 
 	if use_gauntlets:
-		_attach_gauntlets()
+		_gauntlets = RigGauntlets.attach(self, hand_l, hand_r, use_fist_trails)
 	if use_boots:
 		_boots = RigBoots.attach(_legs.feet, player.rotation.y, boot_scale, gauntlet_outline)
 	if use_mole_model:
@@ -483,7 +479,8 @@ func _physics_process(delta: float) -> void:
 	_update_body(delta)
 	_update_charge_body()
 	_update_hands(delta)
-	_update_gauntlets(delta)
+	if _gauntlets != null:
+		_gauntlets.update(_is_attacking(), _spinning, delta)
 	_update_trails()
 	if _boots != null:
 		_boots.update(player.rotation.y, boot_toe_lift, boot_turn_limit, delta)
@@ -835,15 +832,16 @@ func _punch_position(t: float, side: float) -> Vector3:
 ## La traînée d'air suit le poing qui frappe : main droite (coup 1, poing
 ## chargé), main gauche (coup 2), les deux (slam, toupie).
 func _update_trails() -> void:
-	if _trail_r != null:
-		_trail_r.emitting = (_atk_kind == 1 and not is_winding_up()) or _atk_kind == 3 or _punching or _spinning
-	if _trail_l != null:
-		_trail_l.emitting = (_atk_kind == 2 and not is_winding_up()) or _atk_kind == 3 or _spinning
+	if _gauntlets == null:
+		return
+	_gauntlets.update_trails(
+		(_atk_kind == 2 and not is_winding_up()) or _atk_kind == 3 or _spinning,
+		(_atk_kind == 1 and not is_winding_up()) or _atk_kind == 3 or _punching or _spinning)
 
 
 ## Déformation du gantelet qui frappe : étiré pendant la frappe (la vitesse
 ## se voit), un peu écrasé quand il s'arrête au bout. 0 = forme normale.
-func _swing_stretch(side: float) -> float:
+func swing_stretch(side: float) -> float:
 	var mine: bool = (_atk_kind == 1 and side > 0.0) or (_atk_kind == 2 and side < 0.0)
 	if not mine:
 		return 0.0
@@ -1225,129 +1223,6 @@ func _attach_mole_model() -> void:
 	body.add_child(MoleModel.create(gauntlet_outline))
 
 
-## Oriente les jointures : vers le sol au repos (bras ballants), vers l'ennemi
-## pendant un coup, pour que ce soient bien les doigts qui frappent.
-func _update_gauntlets(delta: float) -> void:
-	if _gauntlets.is_empty():
-		return
-	var attacking: bool = _is_attacking()
-	var rate: float = gauntlet_aim_speed if attacking else gauntlet_rest_speed
-	var k: float = 1.0 - exp(-rate * delta)
-	var fwd: Vector3 = -player.global_transform.basis.z
-	fwd.y = 0.0
-	fwd = fwd.normalized() if fwd.length() > 0.01 else Vector3.FORWARD
-	var target = get_magnet_target()
-	# Pas de cible accrochée : on vise quand même l'ennemi le plus proche
-	# devant, pour que le poing qui frappe pointe vers lui.
-	if attacking and not _spinning and target == null:
-		target = _nearest_enemy_ahead(fwd)
-
-	# Déplacement : direction et part de « poings à l'horizontale » (0 → 1)
-	var hv := Vector3(player.velocity.x, 0.0, player.velocity.z)
-	var move_k: float = clampf(hv.length() / maxf(gauntlet_move_full_speed, 0.01), 0.0, 1.0)
-	var move_dir: Vector3 = hv.normalized() if hv.length() > 0.05 else fwd
-
-	for entry in _gauntlets:
-		var g: Gauntlet = entry[0]
-		var side: float = entry[1]
-		var cur: Vector3 = entry[2]
-		var hand_pos: Vector3 = g.global_position
-
-		var want: Vector3 = Vector3.DOWN
-		if attacking:
-			want = _gauntlet_attack_dir(hand_pos, fwd, target)
-		elif hang_enabled:
-			# Il pend : jointures dans l'axe du fil, manchette vers l'épaule
-			var rope: Vector3 = hand_pos - _shoulder(side)
-			want = rope.normalized() if rope.length() > 0.05 else Vector3.DOWN
-		elif move_k > 0.0:
-			# En marche : les poings passent à l'horizontale, jointures vers
-			# l'arrière (ils traînent derrière le mouvement)
-			want = slerp_dir(Vector3.DOWN, -move_dir, move_k)
-		cur = slerp_dir(cur, want, k)
-		entry[2] = cur
-
-		# Roulis : pouce en haut pour frapper, en bas en marche (transition douce)
-		var want_roll: float = gauntlet_roll if attacking \
-			else lerpf(gauntlet_roll, gauntlet_move_roll, move_k)
-		var roll: float = lerpf(entry[3], want_roll, k)
-		entry[3] = roll
-
-		# Référence « haut » : le ciel quand le poing est à l'horizontale,
-		# l'avant du joueur quand il pend (sinon la base est indéfinie)
-		var up_hint: Vector3 = Vector3.UP.lerp(fwd, clampf(absf(cur.y), 0.0, 1.0))
-		if absf(cur.normalized().dot(up_hint.normalized())) > 0.98:
-			up_hint = fwd if absf(cur.dot(fwd)) < 0.98 else Vector3.RIGHT
-		var aim := Basis.looking_at(cur, up_hint)
-		# Poing vertical : pouce vers le haut (ou vers l'avant quand il pend)
-		aim = aim * Basis(Vector3(0.0, 0.0, 1.0), deg_to_rad(-roll * side))
-
-		# En frappe : le bout du poing pointe sur l'ennemi et la paume fait
-		# face au joueur, quelle que soit la position du bras.
-		if attacking and not _spinning:
-			aim = _strike_basis(cur, hand_pos)
-
-		var parent_rot: Basis = (g.get_parent() as Node3D).global_basis.orthonormalized()
-		var want_q: Quaternion = (parent_rot.inverse() * aim).get_rotation_quaternion()
-		g.quaternion = g.quaternion.slerp(want_q, k).normalized()
-
-		# Étirement le long du poing (axe Z local) pendant la frappe
-		var st: float = _swing_stretch(side) * attack_stretch
-		var base_scale: Vector3 = entry[4]
-		g.scale = base_scale * Vector3(1.0 - st * 0.45, 1.0 - st * 0.45, 1.0 + st)
-
-
-## Repère du poing qui frappe : -Z (le bout, les jointures) vers `dir`,
-## -Y (la paume) tourné vers le joueur. Le dessous du gantelet est la paume
-## (voir present_item), son dessus porte l'écran.
-func _strike_basis(dir: Vector3, hand_pos: Vector3) -> Basis:
-	var z: Vector3 = -dir.normalized()
-	# Vers le joueur, sans la part dans l'axe du coup
-	var to_player: Vector3 = _body_pos - hand_pos
-	to_player -= dir.normalized() * to_player.dot(dir.normalized())
-	if to_player.length() < 0.05:
-		to_player = Vector3.DOWN - dir.normalized() * Vector3.DOWN.dot(dir.normalized())
-		if to_player.length() < 0.05:
-			to_player = Vector3.RIGHT
-	var y: Vector3 = -to_player.normalized()       # dessus de la main = à l'opposé de la paume
-	var x: Vector3 = y.cross(z).normalized()
-	y = z.cross(x).normalized()
-	return Basis(x, y, z)
-
-
-## Ennemi le plus proche devant le joueur, à portée de coup (ou null).
-func _nearest_enemy_ahead(fwd: Vector3) -> Node3D:
-	var best: Node3D = null
-	var best_d: float = magnet_range
-	for e in get_tree().get_nodes_in_group("enemy"):
-		var n := e as Node3D
-		if n == null or not is_instance_valid(n):
-			continue
-		var to_e: Vector3 = n.global_position - _body_pos
-		to_e.y = 0.0
-		var d: float = to_e.length()
-		if d >= best_d or d < 0.01 or to_e.normalized().dot(fwd) < 0.2:
-			continue
-		best = n
-		best_d = d
-	return best
-
-
-## Où pointent les jointures pendant un coup : vers la cible si le magnétisme
-## en tient une, sinon vers l'extérieur et l'avant (toupie : vers l'extérieur).
-func _gauntlet_attack_dir(hand_pos: Vector3, fwd: Vector3, target) -> Vector3:
-	var out: Vector3 = hand_pos - _body_pos
-	out.y = 0.0
-	if _spinning:
-		return out.normalized() if out.length() > 0.01 else fwd
-	if target != null and is_instance_valid(target):
-		var to_t: Vector3 = (target as Node3D).global_position + Vector3.UP * 0.5 - hand_pos
-		if to_t.length() > 0.05:
-			return to_t.normalized()
-	var d: Vector3 = fwd + (out.normalized() * 0.4 if out.length() > 0.01 else Vector3.ZERO)
-	return d.normalized()
-
-
 ## Vrai pendant un geste d'attaque (combo, poing chargé, toupie, charge) :
 ## les gantelets visent et les filaments se courbent.
 func _is_attacking() -> bool:
@@ -1409,54 +1284,23 @@ func _keep_above_floor(h: Hand) -> void:
 
 
 ## Point d'accroche du fil d'une main, en coordonnées monde.
-func _shoulder(side: float) -> Vector3:
+func shoulder(side: float) -> Vector3:
 	return body.global_transform * Vector3(shoulder_anchor.x * side, shoulder_anchor.y, shoulder_anchor.z)
+
+
+## Centre du buste simulé (avant le décalage des poses d'animation).
+func body_center() -> Vector3:
+	return _body_pos
 
 
 ## La lueur de charge va sur le gantelet s'il existe, sinon sur la sphère.
 func _set_hand_r_overlay(mat: Material) -> void:
-	if _gauntlet_r != null:
-		_gauntlet_r.set_overlay(mat)
+	if _gauntlets != null and _gauntlets.right != null:
+		_gauntlets.right.set_overlay(mat)
 		return
 	var m := _hand_r_mesh()
 	if m != null:
 		m.material_overlay = mat
-
-
-## Pose un gantelet sur chaque main. Il est rangé sous la sphère d'origine
-## (dont on retire juste le maillage) : le gonflement du poing en charge
-## pleine, qui agit sur l'échelle de cette sphère, s'applique donc aussi.
-func _attach_gauntlets() -> void:
-	for data in [[hand_l, -1.0], [hand_r, 1.0]]:
-		var hand: Node3D = data[0]
-		var side: float = data[1]
-		var g := Gauntlet.create(side, gauntlet_outline)
-
-		var holder: Node3D = hand
-		for c in hand.get_children():
-			if c is MeshInstance3D:
-				holder = c
-				(c as MeshInstance3D).mesh = null
-				break
-		holder.add_child(g)
-		_gauntlets.append([g, side, Vector3.DOWN, gauntlet_roll])
-		# Les cotes du gantelet sont en mètres : on annule l'échelle du support
-		var sc: Vector3 = holder.scale
-		g.scale = Vector3(1.0 / maxf(sc.x, 0.001), 1.0 / maxf(sc.y, 0.001), 1.0 / maxf(sc.z, 0.001)) * gauntlet_scale
-		_gauntlets[_gauntlets.size() - 1].append(g.scale)   # échelle de repos (voir _swing_stretch)
-
-		if side > 0.0:
-			_gauntlet_r = g
-
-		if use_fist_trails:
-			var trail := FistTrail.new()
-			trail.name = "FistTrail_R" if side > 0.0 else "FistTrail_L"
-			trail.target = g
-			add_child(trail)
-			if side > 0.0:
-				_trail_r = trail
-			else:
-				_trail_l = trail
 
 
 func _hand_r_mesh() -> MeshInstance3D:
@@ -1883,7 +1727,7 @@ func _update_hands(delta: float) -> void:
 			continue
 
 		var target: Vector3 = body.global_position + b * local
-		var anchor: Vector3 = _shoulder(h.side)
+		var anchor: Vector3 = shoulder(h.side)
 		if hang_enabled:
 			# Repos : sous l'épaule, au bout du fil. Le balancement de la
 			# marche se garde, il pousse simplement le pendule. En course,
@@ -1994,16 +1838,15 @@ func present_item(item: Node3D) -> Tween:
 	var fingers: Vector3 = (fwd + yaw * Vector3.RIGHT * 0.35).normalized()
 	var palm_basis := Basis.looking_at(fingers, Vector3.DOWN)
 	var palm_center: Vector3 = fist_r
-	if _gauntlet_r != null:
-		_gauntlet_r.set_open(true)
-		var parent_rot: Basis = (_gauntlet_r.get_parent() as Node3D).global_basis.orthonormalized()
+	var g_r: Gauntlet = _gauntlets.right if _gauntlets != null else null
+	if g_r != null:
+		g_r.set_open(true)
+		var parent_rot: Basis = (g_r.get_parent() as Node3D).global_basis.orthonormalized()
 		var local_q: Quaternion = (parent_rot.inverse() * palm_basis).get_rotation_quaternion()
 		palm_center = fist_r + palm_basis * (Vector3(0.0, -0.12, -0.1) * gauntlet_scale)
 		var gt := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
-		gt.tween_property(_gauntlet_r, "quaternion", local_q, 0.25)
-		for entry in _gauntlets:
-			if entry[0] == _gauntlet_r:
-				entry[2] = fingers   # reprise douce au retour
+		gt.tween_property(g_r, "quaternion", local_q, 0.25)
+		_gauntlets.set_aim(g_r, fingers)   # reprise douce au retour
 	var item_pos: Vector3 = palm_center + Vector3.UP * present_item_height
 
 	_present_item = item
@@ -2039,8 +1882,8 @@ func pose_begin() -> void:
 	_presenting = true
 	_clear_charge_glow()
 	_reset_tether_bows()
-	for entry in _gauntlets:
-		(entry[0] as Gauntlet).set_open(true)
+	if _gauntlets != null:
+		_gauntlets.set_open(true)
 
 
 ## Fils droits : l'arc d'un coup en cours ne doit pas rester figé pendant
@@ -2048,24 +1891,6 @@ func pose_begin() -> void:
 func _reset_tether_bows() -> void:
 	if _tethers != null:
 		_tethers.reset_bows()
-
-
-## Oriente les gantelets : doigts (-Z) vers fingers, dos de la main (+Y) vers
-## up (paume à l'opposé). Ajouté au tween t sur time secondes.
-func _tween_gauntlets(t: Tween, fingers_l: Vector3, up_l: Vector3, fingers_r: Vector3, up_r: Vector3, time: float) -> void:
-	for entry in _gauntlets:
-		var g: Node3D = entry[0]
-		var right_side: bool = float(entry[1]) > 0.0
-		var f: Vector3 = (fingers_r if right_side else fingers_l).normalized()
-		var u: Vector3 = (up_r if right_side else up_l).normalized()
-		if f.length() < 0.01:
-			continue
-		if absf(f.dot(u)) > 0.97 or u.length() < 0.01:
-			u = Vector3.UP if absf(f.y) < 0.9 else -player.global_transform.basis.z
-		var b := Basis.looking_at(f, u)
-		var parent_rot: Basis = (g.get_parent() as Node3D).global_basis.orthonormalized()
-		t.tween_property(g, "quaternion", (parent_rot.inverse() * b).get_rotation_quaternion(), time)
-		entry[2] = f   # reprise douce au retour
 
 
 ## Place les poings directement (suivi d'un objet animé, ex. couvercle).
@@ -2099,7 +1924,8 @@ func pose_hands(left: Vector3, right: Vector3, time: float, lean_forward_deg: fl
 		var mid: Vector3 = (left + right) * 0.5
 		var out_l: Vector3 = Vector3.UP if palm_down else Vector3(left.x - mid.x, 0.0, left.z - mid.z)
 		var out_r: Vector3 = Vector3.UP if palm_down else Vector3(right.x - mid.x, 0.0, right.z - mid.z)
-		_tween_gauntlets(t, look_target - left, out_l, look_target - right, out_r, time)
+		if _gauntlets != null:
+			_gauntlets.tween_to(t, look_target - left, out_l, look_target - right, out_r, time)
 	return t
 
 
@@ -2126,9 +1952,10 @@ func present_item_two_hands(item: Node3D, from: Vector3) -> Tween:
 	t.tween_property(hand_l, "global_position", top - right * 0.15, 0.4)
 	t.tween_property(hand_r, "global_position", top + right * 0.15, 0.4)
 	# Doigts tournés vers l'objet, paumes face à face sous lui
-	for entry in _gauntlets:
-		(entry[0] as Gauntlet).set_open(true)
-	_tween_gauntlets(t, item_pos - (top - right * 0.15), -right, item_pos - (top + right * 0.15), right, 0.4)
+	if _gauntlets != null:
+		_gauntlets.set_open(true)
+	if _gauntlets != null:
+		_gauntlets.tween_to(t, item_pos - (top - right * 0.15), -right, item_pos - (top + right * 0.15), right, 0.4)
 	t.tween_property(body, "global_position", center + Vector3.UP * 0.06, 0.4)
 	t.tween_property(body, "rotation", Vector3(deg_to_rad(present_lean_degrees), player.rotation.y, 0.0), 0.4)
 	# L'objet monte avec les poings, un rien en retard, et grossit
@@ -2155,8 +1982,8 @@ func end_present() -> Tween:
 		if _present_item != null and is_instance_valid(_present_item):
 			_present_item.queue_free()
 		_present_item = null
-		for entry in _gauntlets:
-			(entry[0] as Gauntlet).set_open(false)
+		if _gauntlets != null:
+			_gauntlets.set_open(false)
 		for h in _hands:
 			h.pos = h.node.global_position
 			h.vel = Vector3.ZERO

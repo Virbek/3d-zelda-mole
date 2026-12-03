@@ -23,9 +23,9 @@ var _bow_dir: Array[Vector3] = [Vector3.UP, Vector3.UP]   ## sens de l'arc par p
 var _bow_prev: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 
 
-## gauntlets : les entrées du rig, [gantelet, côté, ...]. boots peut être
-## null (pas de bottes : pas de filaments aux jambes).
-static func attach(parent: Node3D, body: Node3D, gauntlets: Array, boots: RigBoots,
+## gauntlets / boots peuvent être null (pas d'équipement : pas de
+## filaments vers ces membres).
+static func attach(parent: Node3D, body: Node3D, gauntlets: RigGauntlets, boots: RigBoots,
 		shoulder_anchor: Vector3, use_mole_model: bool) -> RigTethers:
 	var t := RigTethers.new()
 	t._body = body
@@ -38,16 +38,17 @@ static func attach(parent: Node3D, body: Node3D, gauntlets: Array, boots: RigBoo
 	t.node.process_mode = Node.PROCESS_MODE_ALWAYS
 	parent.add_child(t.node)
 
-	for entry in gauntlets:
-		var g: Gauntlet = entry[0]
-		var side: float = entry[1]
-		t._fists.append(g)
-		t._sides.append(side)
-		var shoulder := Vector3(shoulder_anchor.x * side, shoulder_anchor.y, shoulder_anchor.z)
-		t.node.add_link(
-			func() -> Vector3: return body.global_transform * shoulder,
-			func() -> Vector3: return g.global_transform * g.cuff_anchor()   # manchette
-		)
+	if gauntlets != null:
+		for e: RigGauntlets.Entry in gauntlets.entries:
+			var g: Gauntlet = e.gauntlet
+			var side: float = e.side
+			t._fists.append(g)
+			t._sides.append(side)
+			var shoulder := Vector3(shoulder_anchor.x * side, shoulder_anchor.y, shoulder_anchor.z)
+			t.node.add_link(
+				func() -> Vector3: return body.global_transform * shoulder,
+				func() -> Vector3: return g.global_transform * g.cuff_anchor()   # manchette
+			)
 	if boots != null:
 		for e: RigBoots.Entry in boots.entries:
 			var b: MechBoot = e.boot
