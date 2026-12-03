@@ -100,13 +100,13 @@ extends Node
 @export var spin_tick: float = 0.25          ## délai entre deux dégâts sur le même ennemi
 @export var spin_shake: float = 0.2
 
-@export_group("Toupie bousier")
-## Réaction du bousier : la taupe l'attrape à deux mains et tourne sur
+@export_group("Toupie dozer")
+## Réaction du dozer : la taupe l'attrape à deux mains et tourne sur
 ## elle-même en le tenant devant elle (vitesse : whirl_rate du rig). Il frappe les ennemis qu'il balaie et meurt à la fin.
 @export var whirl_grab_time: float = 0.3     ## saisie visible avant la toupie (bras tendus, puis ramenés)
 @export var whirl_duration: float = 1.2      ## toupie : lente au départ, de plus en plus rapide
-@export var whirl_reach: float = 0.55        ## distance du bousier au-delà des mains
-@export var whirl_hit_radius: float = 1.3    ## autour du bousier : ennemis touchés
+@export var whirl_reach: float = 0.55        ## distance du dozer au-delà des mains
+@export var whirl_hit_radius: float = 1.3    ## autour du dozer : ennemis touchés
 @export var whirl_damage: int = 3
 @export var whirl_tick: float = 0.3          ## délai entre deux dégâts sur le même ennemi
 @export var whirl_shake: float = 0.3
@@ -185,11 +185,11 @@ var _zip_t: float = 0.0
 
 var _spin_t: float = 0.0
 var _spin_len: float = 0.9          ## durée de la toupie en cours
-var _whirl_target: Node3D = null    ## bousier tenu pendant la toupie, ou null
+var _whirl_target: Node3D = null    ## dozer tenu pendant la toupie, ou null
 var _whirl_ground_y: float = 0.0    ## hauteur de son origine posé au sol, avant la saisie
 var _whirl_grabbing: bool = false   ## phase de saisie en cours (avant la rotation)
 var _whirl_throw: bool = false      ## fin de la toupie : lancer (boss) au lieu de tuer
-var _whirl_from := Vector3.ZERO     ## position du bousier au moment où la taupe va le chercher
+var _whirl_from := Vector3.ZERO     ## position du dozer au moment où la taupe va le chercher
 var _spin_offset: float = 0.0       ## temps de la toupie passé avant la rotation (saisie)
 var _spin_hits: Dictionary = {}   ## ennemi → temps du dernier dégât
 
@@ -224,7 +224,7 @@ var is_zipping: bool:
 ## pilote le corps (coup lourd ou propulsion du poing chargé).
 var is_movement_locked: bool:
 	get:
-		# Saisie du bousier : immobile, sinon les bras visent un point qui bouge
+		# Saisie du dozer : immobile, sinon les bras visent un point qui bouge
 		return is_finishing or is_zipping or is_slamming or _whirl_grabbing
 
 
@@ -801,7 +801,7 @@ func cancel_spin() -> void:
 	rig.end_spin()
 	_grace = chain_grace
 	if _whirl_grabbing:
-		# Interrompu pendant la saisie (esquive) : le bousier est simplement lâché
+		# Interrompu pendant la saisie (esquive) : le dozer est simplement lâché
 		_whirl_grabbing = false
 		rig.end_grab_pose()
 		if _whirl_target != null and is_instance_valid(_whirl_target):
@@ -811,9 +811,9 @@ func cancel_spin() -> void:
 	_finish_whirl()
 
 
-# ---------------------------------------------------------------- TOUPIE BOUSIER
+# ---------------------------------------------------------------- TOUPIE DOZER
 
-## La toupie, plus lente, mains jointes : le bousier est tenu devant elle.
+## La toupie, plus lente, mains jointes : le dozer est tenu devant elle.
 ## throw : à la fin, la cible est lancée (throw_away) au lieu d'être achevée.
 func _start_whirl(target: Node, throw: bool = false) -> void:
 	if target == null or not is_instance_valid(target) or not target.begin_grab():
@@ -838,7 +838,7 @@ func _start_whirl(target: Node, throw: bool = false) -> void:
 	_spin_offset = whirl_grab_time
 	_spin_len = whirl_grab_time + whirl_duration
 
-	# Face au bousier : les bras partent droit vers lui
+	# Face au dozer : les bras partent droit vers lui
 	var to_t: Vector3 = _whirl_from - player.global_position
 	to_t.y = 0.0
 	if to_t.length() > 0.01:
@@ -846,7 +846,7 @@ func _start_whirl(target: Node, throw: bool = false) -> void:
 	rig.play_grab(_whirl_target)
 
 
-## Saisie : bras tendus vers le bousier, puis ramenés contre le torse avec
+## Saisie : bras tendus vers le dozer, puis ramenés contre le torse avec
 ## lui. À la fin, la toupie démarre (lentement) depuis cette pose.
 func _process_whirl_grab() -> void:
 	var k: float = _spin_t / maxf(whirl_grab_time, 0.01)
@@ -872,8 +872,8 @@ func _whirl_out() -> Vector3:
 	return out.normalized() if out.length() > 0.01 else -player.global_transform.basis.z
 
 
-## Le bousier est collé aux mains. Appelé aussi depuis _process : le Rig
-## place les mains APRÈS Combat dans la frame physique, le bousier aurait
+## Le dozer est collé aux mains. Appelé aussi depuis _process : le Rig
+## place les mains APRÈS Combat dans la frame physique, le dozer aurait
 ## sinon une image de retard (visible à cette vitesse de rotation).
 func _place_whirl_target() -> Vector3:
 	var out: Vector3 = _whirl_out()
@@ -925,7 +925,7 @@ func _process_whirl() -> void:
 		_shake(whirl_shake)
 
 
-## Fin de la toupie (normale ou esquive) : le bousier est lâché et meurt.
+## Fin de la toupie (normale ou esquive) : le dozer est lâché et meurt.
 func _finish_whirl() -> void:
 	if _whirl_target == null:
 		return
@@ -1108,7 +1108,7 @@ func _slam_impact(hands: Vector3) -> void:
 		_slam_target.take_hit(fwd, bee_dmg, true)   # attaque réaction
 		_sparks.burst(ground, Vector3.UP, true)
 
-	# Les boulets de sable sous l'impact éclatent (celui du bousier écrasé,
+	# Les boulets de sable sous l'impact éclatent (celui du dozer écrasé,
 	# souvent devant lui, hors du rayon mesuré depuis son centre)
 	_shatter_breakables(ground, slam_crush_radius + 0.6)
 

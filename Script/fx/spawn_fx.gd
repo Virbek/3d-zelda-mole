@@ -3,7 +3,7 @@ class_name SpawnFx
 
 ## Effets d'apparition des ennemis, à la place de l'ancien marqueur violet.
 ## Chaque arrivée se lit dans le décor de la raffinerie ensablée :
-##   - par le sol (mêlée, bousier, bombardier) : le sable tremble et se
+##   - par le sol (mêlée, dozer, bombardier) : le sable tremble et se
 ##     soulève, puis éclate quand l'ennemi en sort ;
 ##   - par le haut (abeille) et du ciel (boss) : une ombre grandit au sol à
 ##     l'endroit où il va arriver.

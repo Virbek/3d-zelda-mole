@@ -38,12 +38,12 @@ const SLOT_INFO := {
 		"En boucle : un tour de poing. Il tourne de plus en plus vite avec la charge."],
 	&"punch_release": ["Poing chargé : lancer",
 		"Le poing droit file seul vers la cible : ici, le corps et la main gauche."],
-	&"grab": ["Saisie du bousier",
-		"Les bras vont chercher le bousier puis le ramènent contre le torse."],
+	&"grab": ["Saisie du dozer",
+		"Les bras vont chercher le dozer puis le ramènent contre le torse."],
 	&"spin": ["Toupie",
 		"Un tour, en boucle, vu depuis le corps qui tourne (il tourne tout seul)."],
-	&"whirl": ["Toupie avec le bousier",
-		"Un tour, en boucle, vu depuis le corps qui tourne. Le bousier suit les mains."],
+	&"whirl": ["Toupie avec le dozer",
+		"Un tour, en boucle, vu depuis le corps qui tourne. Le dozer suit les mains."],
 }
 
 var _player: CharacterBody3D

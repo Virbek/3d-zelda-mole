@@ -45,7 +45,7 @@ extends EnemyBase
 
 @export_group("Apparence")
 ## Apparence du digger (null si désactivée : on garde la capsule)
-@export var use_beetle_model: bool = true
+@export var use_model: bool = true
 ## Taille de l'ennemi (modèle, collisions, zones de coup). Les distances
 ## d'approche et d'attaque suivent, pour qu'il touche toujours à portée.
 @export var size_scale: float = 1.05
@@ -72,7 +72,7 @@ func _setup() -> void:
 	_apply_size()
 	# Le digger est rangé sous le mesh : il hérite de l'inclinaison, de
 	# l'écrasement et des secousses que ce script applique déjà au mesh.
-	if use_beetle_model:
+	if use_model:
 		_model = DiggerModel.new()
 		mesh.add_child(_model)
 		_model.position.y = -_mesh_rest_y   # pattes au sol

@@ -1,12 +1,12 @@
 extends EnemyBase
 
-## Ennemi chargeur : le BOUSIER DES DUNES. Repère le joueur, approche, marque
+## Ennemi chargeur : le DOZER. Repère le joueur, approche, marque
 ## un temps d'arrêt visible (télégraphe), fonce en ligne droite en poussant
 ## son boulet de sable, puis reste vulnérable un instant.
 ##
 ## Cycle du boulet : il charge tant que son boulet est entier. Le boulet se
 ## casse si le joueur le frappe ou s'il percute le joueur. Sans boulet, le
-## bousier FUIT pour prendre de la distance, puis s'arrête et en FAÇONNE un
+## dozer FUIT pour prendre de la distance, puis s'arrête et en FAÇONNE un
 ## nouveau (immobile, vulnérable : c'est la fenêtre pour le punir).
 ##
 ## Le télégraphe est le cœur du design : c'est lui qui rend la charge esquivable.
@@ -44,21 +44,21 @@ extends EnemyBase
 ## le bloque (rayon approximatif de son corps).
 @export var ally_clearance: float = 0.6
 
-@export_group("Bousier et boulet")
-## Apparence de bousier (sinon la capsule grise d'origine) et cycle du boulet.
-@export var use_dung_beetle: bool = true
+@export_group("Dozer et boulet")
+## Modèle du dozer (sinon la capsule grise d'origine) et cycle du boulet.
+@export var use_dozer_model: bool = true
 ## Taille de l'ennemi : tout le corps (modèle, collisions, zones de coup)
 ## est mis à l'échelle ; les barres de vie gardent leur taille à l'écran.
 @export var size_scale: float = 1.4
 @export var start_with_ball: bool = true
 @export var ball_bar_margin: float = 0.45   ## écart à l'écran entre le haut du boulet et la barre de vie
-@export var beetle_scale: float = 0.7        ## taille du bousier (1 = modèle d'origine)
+@export var model_scale: float = 0.7        ## taille du dozer (1 = modèle d'origine)
 @export var ball_radius: float = 0.8
 @export var ball_build_time: float = 2.2      ## temps pour façonner un boulet complet
 @export var flee_speed: float = 6.5          ## sans boulet, il est plus rapide
 @export var no_ball_speed_mult: float = 1.6   ## vitesse de poursuite sans boulet (× chase_speed)
 ## Boulet brisé par le joueur : part de la jauge d'étourdissement remplie
-## d'un coup (0.5 = à moitié). Le bousier ne perd pas de vie.
+## d'un coup (0.5 = à moitié). Le dozer ne perd pas de vie.
 @export var ball_break_stun_fill: float = 0.5
 @export var flee_distance: float = 8.0        ## distance au joueur à atteindre avant de refaire un boulet
 @export var flee_max_time: float = 2.5        ## au-delà (coincé contre un mur), il s'arrête quand même
@@ -83,7 +83,7 @@ var _ball_hit_player: bool = false    ## le boulet s'est cassé sur le joueur, p
 
 var _model: DozerModel = null
 var _ball: SandBall = null
-var _ball_shape: CollisionShape3D = null   ## le boulet bute contre les murs avec le bousier
+var _ball_shape: CollisionShape3D = null   ## le boulet bute contre les murs avec le dozer
 var _has_ball: bool = false
 var _build_progress: float = 0.0
 var _last_pos := Vector3.ZERO
@@ -108,8 +108,8 @@ func _setup() -> void:
 	_health_bar_home = health_bar.position
 	if stun_bar != null:
 		_stun_bar_home = stun_bar.position
-	if use_dung_beetle:
-		_setup_dung_beetle()
+	if use_dozer_model:
+		_setup_dozer()
 		_loop_sound = Sfx.attach_loop("dozer_engine", self, -12.0)
 	_last_pos = global_position
 
@@ -190,7 +190,7 @@ func _chase(delta: float) -> void:
 		_lose_t = 0.0
 
 	# Plus de boulet : il ne charge pas à mains nues, il part en refaire un
-	if use_dung_beetle and not _has_ball:
+	if use_dozer_model and not _has_ball:
 		_set_state(State.FLEE)
 		return
 
@@ -225,7 +225,7 @@ func _chase(delta: float) -> void:
 
 	# Hors de portée de charge seulement : il se rapproche juste assez
 	var dir: Vector3 = _dir_to_player()
-	var spd: float = chase_speed * (no_ball_speed_mult if use_dung_beetle and not _has_ball else 1.0)
+	var spd: float = chase_speed * (no_ball_speed_mult if use_dozer_model and not _has_ball else 1.0)
 	velocity.x = dir.x * spd
 	velocity.z = dir.z * spd
 	_face(dir, delta)
@@ -477,15 +477,15 @@ func _has_clear_line_to_player() -> bool:
 	return space.intersect_ray(q).is_empty()
 
 
-# ---------------------------------------------------------------- BOUSIER
+# ---------------------------------------------------------------- DOZER
 
-func _setup_dung_beetle() -> void:
+func _setup_dozer() -> void:
 	# Le dozer est rangé sous le mesh : il hérite du tassement du
 	# télégraphe, des secousses et du vacillement d'étourdissement.
 	_model = DozerModel.new()
 	mesh.add_child(_model)
 	_model.position.y = -_mesh_rest_y   # pattes au sol
-	_model.scale = Vector3.ONE * beetle_scale
+	_model.scale = Vector3.ONE * model_scale
 	mesh.mesh = null
 
 	# Le boulet, lui, est posé devant, sur le corps (pas sous le mesh : il ne
@@ -495,7 +495,7 @@ func _setup_dung_beetle() -> void:
 	_ball.radius = ball_radius
 	# Collé à la lame (dents ≈ 1 m devant, à l'échelle 1), en mordant un peu
 	# dedans : il le tient, il ne le pousse pas à distance.
-	_ball.position = Vector3(0.0, ball_radius, -(0.98 * beetle_scale + ball_radius * 0.85))
+	_ball.position = Vector3(0.0, ball_radius, -(0.98 * model_scale + ball_radius * 0.85))
 	add_child(_ball)
 	_ball.broken.connect(_on_ball_broken)
 
@@ -580,7 +580,7 @@ func _build_ball(delta: float) -> void:
 		_set_state(State.CHASE)
 
 
-## Visuel du bousier : pattes, posture de poussée, yeux, boulet qui roule.
+## Visuel du dozer : pattes, posture de poussée, yeux, boulet qui roule.
 func _process(delta: float) -> void:
 	if _model == null:
 		return
@@ -619,7 +619,7 @@ func _process(delta: float) -> void:
 ## En vue plongeante, le gros boulet cachait les barres posées au-dessus du
 ## corps. On les place au-dessus de ce qui est le plus haut À L'ÉCRAN : le
 ## corps ou le haut du boulet (dans le repère de la caméra, quel que soit le
-## sens dans lequel le bousier regarde).
+## sens dans lequel le dozer regarde).
 func _place_bars_above_ball() -> void:
 	var home: Vector3 = to_global(_health_bar_home)
 	var target: Vector3 = home

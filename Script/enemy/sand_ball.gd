@@ -1,13 +1,13 @@
 extends Node3D
 class_name SandBall
 
-## Boulet de sable compacté que le bousier façonne puis pousse en bélier.
+## Boulet de sable compacté que le dozer façonne puis pousse en bélier.
 ##
 ## Il se casse dès qu'il existe, même tout petit en cours de façonnage :
 ## quand le joueur le frappe (le poing touche sa HurtBox, sur le même calque
 ## que celle des ennemis : le combat lui appelle take_hit), quand un dard du
 ## slam le traverse (groupe « breakable »), ou quand il percute le joueur
-## pendant une charge (l'ennemi appelle shatter()). Dans les deux cas il émet `broken` vers le bousier, qui va
+## pendant une charge (l'ennemi appelle shatter()). Dans les deux cas il émet `broken` vers le dozer, qui va
 ## fuir pour en refaire un.
 ##
 ## Construit par script. Origine = centre du boulet.

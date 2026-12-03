@@ -186,7 +186,7 @@ extends Node3D
 @export var spin_rate: float = 16.0        ## rad/s
 @export var spin_height: float = 0.75
 @export var spin_body_tilt: float = 8.0    ## léger penché, en degrés
-## Toupie à deux mains (bousier tenu) : même mouvement que la toupie
+## Toupie à deux mains (dozer tenu) : même mouvement que la toupie
 ## normale, mais les deux mains tournent ensemble au même endroit.
 @export var whirl_rate: float = 18.0       ## vitesse atteinte à la fin (rad/s)
 @export var whirl_start_speed: float = 0.35  ## vitesse de départ (fraction de whirl_rate)
@@ -199,7 +199,7 @@ extends Node3D
 @export var whirl_follow_stiffness: float = 35.0  ## force d'attraction vers l'avant du torse
 @export var whirl_follow_damping: float = 3.5     ## plus bas = ça oscille davantage
 @export var whirl_follow_drag: float = 2.0        ## frein de l'air : retard qui grandit avec la vitesse
-## Poids du bousier : les poings tombent quand ça tourne lentement (début,
+## Poids du dozer : les poings tombent quand ça tourne lentement (début,
 ## fin) et remontent avec la vitesse ; l'orbite penche comme un lancer de
 ## marteau. La hauteur suit un ressort : les poings se laissent porter.
 @export var whirl_droop: float = 0.45      ## chute des poings à l'arrêt (m)
@@ -208,7 +208,7 @@ extends Node3D
 @export var whirl_tilt: float = 0.22       ## inclinaison de l'orbite (m de haut en bas)
 @export var whirl_y_stiffness: float = 35.0
 @export var whirl_y_damping: float = 5.0
-## Saisie du bousier, avant la toupie : les mains vont le chercher, puis le
+## Saisie du dozer, avant la toupie : les mains vont le chercher, puis le
 ## ramènent contre le torse ; le corps plonge en avant puis se redresse.
 @export var grab_reach_part: float = 0.5   ## part de la saisie passée à tendre les bras
 @export var grab_crouch: float = 0.22      ## le corps plonge de tant (m)
@@ -326,9 +326,9 @@ var _spin_angle0: float = 0.0     ## angle du corps au début de la toupie
 ##   slam           coup 3 et abeille fracassée (deux mains)
 ##   charge         armement du poing chargé (en boucle)
 ##   punch_release  poing chargé lancé (le poing droit vise seul la cible)
-##   grab           saisie du bousier (deux mains)
+##   grab           saisie du dozer (deux mains)
 ##   spin           toupie (un tour, en boucle, dans le repère qui tourne)
-##   whirl          toupie à deux mains avec le bousier (idem)
+##   whirl          toupie à deux mains avec le dozer (idem)
 const SLOTS: Array[StringName] = [&"punch", &"slam", &"charge", &"punch_release", &"grab", &"spin", &"whirl"]
 ## Gestes en boucle : l'instant de l'animation est la position dans le tour
 const LOOP_SLOTS: Array[StringName] = [&"charge", &"spin", &"whirl"]
@@ -1143,7 +1143,7 @@ func default_animation(slot: StringName) -> PoseAnimation:
 			a.add_key(out_end, rest_r, rest_l + Vector3(0.0, 0.0, 0.2), 25.0, 10.0, 0.0, Vector3(0.0, 0.0, -0.15), SM)
 			a.add_key(1.0, rest_r, rest_l, 0.0, 0.0, 0.0, Vector3.ZERO, SM)
 		&"grab":
-			# Bras tendus vers le bousier, puis ramenés contre le torse
+			# Bras tendus vers le dozer, puis ramenés contre le torse
 			a.use_left = true
 			var split: float = clampf(grab_reach_part, 0.05, 0.95)
 			var gap: float = whirl_hand_gap + 0.18
@@ -1164,7 +1164,7 @@ func default_animation(slot: StringName) -> PoseAnimation:
 			for t: float in [0.0, 0.5]:
 				a.add_key(t, Vector3(spin_radius, y, 0.0), Vector3(-spin_radius, y, 0.0), 0.0, -spin_body_tilt, 0.0, Vector3.ZERO, LIN)
 		&"whirl":
-			# Mains jointes devant (le bousier au bout), l'orbite penche
+			# Mains jointes devant (le dozer au bout), l'orbite penche
 			a.use_left = true
 			var y2: float = spin_height - body_height - ah
 			var g: float = whirl_hand_gap
@@ -1870,7 +1870,7 @@ func _update_body(delta: float) -> void:
 	_body_pos += _body_vel * delta
 
 	# Toupie à deux mains : le corps est l'axe de rotation, il reste collé au
-	# joueur (sans ressort) pour que le bousier tourne à distance constante.
+	# joueur (sans ressort) pour que le dozer tourne à distance constante.
 	if _spinning and _spin_two_hands:
 		_body_pos = player.global_position + Vector3.UP * body_height
 		_body_vel = player.velocity
@@ -1947,7 +1947,7 @@ func _update_body(delta: float) -> void:
 		else:
 			body.rotation.x = deg_to_rad(spin_body_tilt) * _spin_k
 		if _spin_two_hands and not animated:
-			# Contrepoids : le buste part en arrière, à l'opposé du bousier,
+			# Contrepoids : le buste part en arrière, à l'opposé du dozer,
 			# d'autant plus que ça tourne vite (+X = haut du corps vers l'arrière)
 			var lean_k: float = minf(_whirl_speed(), clampf((1.0 - _spin_k) / 0.1, 0.0, 1.0))
 			body.rotation.x = deg_to_rad(whirl_lean_back) * lean_k
@@ -2438,7 +2438,7 @@ func hit_impact(side: float) -> void:
 	if _punching:
 		_punch_hit = true
 
-## two_hands : les deux mains jointes devant le torse (bousier tenu), plus lent.
+## two_hands : les deux mains jointes devant le torse (dozer tenu), plus lent.
 func play_spin(two_hands: bool = false) -> void:
 	_spinning = true
 	_spin_two_hands = two_hands
