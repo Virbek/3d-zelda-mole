@@ -170,7 +170,10 @@ extends Node3D
 @export var slam_join: float = 0.06         ## écartement au sommet (mains collées)
 
 @export_group("Attaque chargée")
-@export var charge_windup: float = 0.18     ## mise en place avant que ça tourne
+## Mise en place avant que ça tourne. Réglée dans Combat.gd
+## (charge_ramp_time), qui la recopie ici : le ralentissement du joueur suit
+## exactement la mise en place du poing.
+var charge_windup: float = 0.18
 @export var charge_orbit_min: float = 0.18  ## rayon du cercle au début de la charge
 @export var charge_orbit_max: float = 0.42  ## rayon à charge pleine
 @export var charge_spin_min: float = 9.0    ## vitesse de rotation (rad/s) au début
@@ -216,12 +219,13 @@ extends Node3D
 @export var grab_lean_back: float = 10.0   ## penché en arrière en le ramenant (degrés)
 @export var grab_arc_height: float = 0.3   ## arc des mains à l'aller (m)
 @export_group("Poing chargé")
-## Ces trois durées doivent correspondre à celles de Combat.gd, qui pilote
-## la progression : si elles divergent, le poing et sa hitbox se désynchronisent.
-@export var punch_out_time: float = 0.14    ## aller
-@export var punch_hold_time: float = 0.08   ## arrêt au bout
-@export var punch_back_time: float = 0.22   ## retour
 @export var punch_height: float = 0.85      ## hauteur de vol, relative au corps
+## Durées du vol du poing : réglées dans Combat.gd (seule source), qui les
+## recopie ici à son _ready. Deux réglages séparés désynchronisaient le
+## poing dessiné et sa hitbox.
+var punch_out_time: float = 0.14    ## aller
+var punch_hold_time: float = 0.08   ## arrêt au bout
+var punch_back_time: float = 0.22   ## retour
 
 @export_group("Retour des mains")
 ## Après un coup, la main revient en arc autour du corps au lieu de couper

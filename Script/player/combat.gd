@@ -73,12 +73,12 @@ extends Node
 
 @export_group("Attaque chargée")
 @export var charge_delay: float = 0.15       ## maintien avant d'entrer en charge
-@export var charge_ramp_time: float = 0.18   ## doit valoir le charge_windup du rig
+@export var charge_ramp_time: float = 0.18   ## mise en place du poing (recopiée dans le rig)
 @export var charge_min_time: float = 0.30    ## en dessous : simple coup normal
 @export var charge_max_time: float = 1.10    ## charge pleine
 
 @export_group("Poing chargé")
-## Ces trois durées doivent correspondre à celles du rig, qui dessine le vol.
+## Seule source de ces trois durées : recopiées dans le rig, qui dessine le vol.
 @export var punch_out_time: float = 0.14
 @export var punch_hold_time: float = 0.08
 @export var punch_back_time: float = 0.22
@@ -150,10 +150,31 @@ extends Node
 @onready var fist_l: Area3D = get_node_or_null(fist_box_l_path)
 @onready var fist_r: Area3D = get_node_or_null(fist_box_r_path)
 
-var is_charging: bool = false
-var is_punching: bool = false
-var is_spinning: bool = false
-var is_slamming: bool = false
+## Ce que fait le joueur en ce moment. Une seule action à la fois : c'est ce
+## qui garantit qu'on ne charge pas pendant une toupie, etc. L'appui en
+## attente (coup ou charge ?) n'en est pas une : voir _press_t.
+enum Action {
+	NONE,
+	COMBO,    ## coups 1/2 de la boucle, ou 3 (finisher)
+	CHARGE,   ## clic maintenu, le poing se charge
+	PUNCH,    ## poing chargé en vol (et propulsion vers l'ennemi accroché)
+	SPIN,     ## toupie, ou toupie avec un ennemi tenu (whirl)
+	SLAM,     ## ennemi attrapé, levé puis fracassé au sol
+}
+var _action: Action = Action.NONE
+
+var is_charging: bool:
+	get:
+		return _action == Action.CHARGE
+var is_punching: bool:
+	get:
+		return _action == Action.PUNCH
+var is_spinning: bool:
+	get:
+		return _action == Action.SPIN
+var is_slamming: bool:
+	get:
+		return _action == Action.SLAM
 
 var _slam_target: Node3D = null
 var _slam_t: float = 0.0          ## temps écoulé depuis le début du slam
@@ -208,7 +229,7 @@ var _prompt_t: float = 0.0
 
 var is_attacking: bool:
 	get:
-		return _step != 0
+		return _action == Action.COMBO
 
 ## Vrai pendant le coup lourd verrouillé sur un ennemi étourdi.
 var is_finishing: bool:
@@ -229,6 +250,7 @@ var is_movement_locked: bool:
 
 
 func _ready() -> void:
+	_sync_rig_timings()
 	_build_prompt()
 	_sparks = HitSparks.new()
 	_sparks.name = "HitSparks"
@@ -237,6 +259,15 @@ func _ready() -> void:
 		push_warning("Combat : FistBox manquantes, les coups ne toucheront rien")
 		return
 	_set_fists(false, false)
+
+
+## Le rig dessine le poing chargé avec les durées réglées ici : une seule
+## source, sinon le poing dessiné et sa hitbox se désynchronisent.
+func _sync_rig_timings() -> void:
+	rig.punch_out_time = punch_out_time
+	rig.punch_hold_time = punch_hold_time
+	rig.punch_back_time = punch_back_time
+	rig.charge_windup = charge_ramp_time
 
 
 ## Le coup 1 mène au coup 2, le coup 2 reboucle sur le coup 1. Le coup 3
@@ -255,7 +286,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	# --- Commande réaction : uniquement près d'un ennemi étourdi ---
 	if event.is_action_pressed("actionEvenement"):
-		if is_spinning or is_slamming or is_charging or is_punching or player.is_dodging or _step != 0:
+		if _is_busy():
 			return
 		var target = _find_stunned_nearby()
 		if target == null:
@@ -279,10 +310,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		# Mémorisé : rejoué à la sortie de l'esquive (voir _consume_dodge_buffer)
 		_dodge_buffer_t = dodge_buffer_time
 		return
-	if is_charging or is_punching or is_spinning or is_slamming:
+	if _action != Action.NONE and _action != Action.COMBO:
 		return
 
-	if _step == 0:
+	if _action == Action.NONE:
 		# On ne lance rien tout de suite : il faut voir si le joueur maintient
 		if _grace > 0.0:
 			_press_step = _next_combo_step(_last_step)
@@ -299,17 +330,18 @@ func _physics_process(delta: float) -> void:
 	if player.is_dead():
 		_abort_on_death()
 		return
-	if is_slamming:
-		_process_slam(delta)
-		return
-	if is_spinning:
-		_process_spin(delta)
-		return
+	match _action:
+		Action.SLAM:
+			_process_slam(delta)
+			return
+		Action.SPIN:
+			_process_spin(delta)
+			return
 
 	_consume_dodge_buffer(delta)
 	_handle_charge(delta)
 
-	if is_punching:
+	if _action == Action.PUNCH:
 		return
 
 	if _grace > 0.0:
@@ -317,7 +349,7 @@ func _physics_process(delta: float) -> void:
 		if _grace == 0.0:
 			_last_step = 0
 
-	if _step == 0:
+	if _action != Action.COMBO:
 		return
 
 	var dur: float = combo_duration(_step)
@@ -347,6 +379,7 @@ func _physics_process(delta: float) -> void:
 		if _finisher_target != null:
 			_finisher_target = null
 			rig.set_forced_magnet(null)
+		_action = Action.NONE
 		_step = 0
 		_t = 0.0
 		_grace = chain_grace
@@ -362,9 +395,7 @@ func _abort_on_death() -> void:
 	_dodge_buffer_t = 0.0
 	_buffered = false
 	if is_charging:
-		is_charging = false
-		charge_ramp = 0.0
-		rig.end_charge()
+		_stop_charge()
 	if _charge_sound != null:
 		Sfx.stop_loop(_charge_sound)
 		_charge_sound = null
@@ -391,7 +422,7 @@ func _consume_dodge_buffer(delta: float) -> void:
 	_dodge_buffer_t = maxf(_dodge_buffer_t - delta, 0.0)
 	if player.is_dodging or not player.controls_enabled:
 		return
-	if _step != 0 or _press_t >= 0.0 or is_charging or is_punching:
+	if _action != Action.NONE or _press_t >= 0.0:
 		return
 	_dodge_buffer_t = 0.0
 	_press_step = _next_combo_step(_last_step) if _grace > 0.0 else 1
@@ -399,6 +430,7 @@ func _consume_dodge_buffer(delta: float) -> void:
 
 
 func _start(step: int) -> void:
+	_action = Action.COMBO
 	_step = step
 	_last_step = step
 	_t = 0.0
@@ -509,6 +541,20 @@ func _set_fists(left: bool, right: bool) -> void:
 	fist_r.monitoring = right
 
 
+## Premier contact du coup en cours avec e : remplit sa jauge
+## d'étourdissement et la récupération du joueur, puis le note dans
+## _hit_list. Faux si e n'est pas frappable ou a déjà encaissé ce coup.
+func _register_hit(e) -> bool:
+	if e == null or not is_instance_valid(e) or e in _hit_list or not e.has_method("take_hit"):
+		return false
+	if e.has_method("add_stun"):
+		e.add_stun()
+	if player.has_method("add_recover_hit"):
+		player.add_recover_hit()
+	_hit_list.append(e)
+	return true
+
+
 ## Lit ce que les poings touchent réellement. La liste évite qu'un même
 ## ennemi encaisse plusieurs fois le même coup, frame après frame.
 func _collect_hits() -> void:
@@ -518,14 +564,8 @@ func _collect_hits() -> void:
 
 		for area in fist.get_overlapping_areas():
 			var e = area.get_parent()
-			if e == null or not is_instance_valid(e) or e in _hit_list or not e.has_method("take_hit"):
+			if not _register_hit(e):
 				continue
-			if e.has_method("add_stun"):
-				e.add_stun()
-			if player.has_method("add_recover_hit"):
-				player.add_recover_hit()
-
-			_hit_list.append(e)
 
 			var dir: Vector3 = _hit_dir(e)
 			if _step == 3 and "damage_per_hit" in e:
@@ -562,7 +602,7 @@ func _hit_dir(e: Node3D) -> Vector3:
 # ---------------------------------------------------------------- CHARGE
 
 func _handle_charge(delta: float) -> void:
-	if is_punching:
+	if _action == Action.PUNCH:
 		_process_punch(delta)
 		return
 
@@ -579,7 +619,7 @@ func _handle_charge(delta: float) -> void:
 			_start(_press_step)
 		elif _press_t >= charge_delay:
 			_press_t = -1.0
-			is_charging = true
+			_action = Action.CHARGE
 			_charge_t = 0.0
 			charge_ramp = 0.0
 			rig.play_charge()
@@ -588,11 +628,7 @@ func _handle_charge(delta: float) -> void:
 
 	if is_charging:
 		if player.is_dodging:
-			is_charging = false
-			charge_ramp = 0.0
-			rig.end_charge()
-			Sfx.stop_loop(_charge_sound)
-			_charge_sound = null
+			_stop_charge()
 			return
 
 		# Le ralentissement suit la mise en place du poing
@@ -609,12 +645,18 @@ func _handle_charge(delta: float) -> void:
 			_release_charge()
 
 
-func _release_charge() -> void:
-	is_charging = false
+## Sort de la charge (relâchée, esquivée ou mort) : le rig quitte sa pose
+## de charge et la boucle sonore s'arrête.
+func _stop_charge() -> void:
+	_action = Action.NONE
 	charge_ramp = 0.0
 	rig.end_charge()
 	Sfx.stop_loop(_charge_sound)
 	_charge_sound = null
+
+
+func _release_charge() -> void:
+	_stop_charge()
 
 	# Charge avortée : on rend un coup normal plutôt que rien
 	if _charge_t < charge_min_time:
@@ -640,7 +682,7 @@ func _release_charge() -> void:
 		player.rotation.y = atan2(-to_t.x, -to_t.z)
 
 	_punch_t = 0.0
-	is_punching = true
+	_action = Action.PUNCH
 	_hit_list.clear()
 	_set_fists(false, true)
 	rig.play_punch(_punch_power, dest)
@@ -667,7 +709,7 @@ func _process_punch(delta: float) -> void:
 		_set_fists(false, false)
 
 	if _punch_t >= total:
-		is_punching = false
+		_action = Action.NONE
 		_set_fists(false, false)
 		rig.end_punch()
 		_grace = chain_grace
@@ -678,14 +720,8 @@ func _punch_hits() -> void:
 		return
 	for area in fist_r.get_overlapping_areas():
 		var e = area.get_parent()
-		if e == null or not is_instance_valid(e) or e in _hit_list or not e.has_method("take_hit"):
+		if not _register_hit(e):
 			continue
-		if e.has_method("add_stun"):
-			e.add_stun()
-		if player.has_method("add_recover_hit"):
-			player.add_recover_hit()
-
-		_hit_list.append(e)
 
 		var dir: Vector3 = _hit_dir(e)
 		var dmg: int = maxi(1, int(round(lerpf(1.0, float(punch_damage), _punch_power))))
@@ -734,7 +770,7 @@ func _process_zip(delta: float, total: float) -> void:
 	player.velocity.x = 0.0
 	player.velocity.z = 0.0
 	_shake(zip_arrive_shake)
-	is_punching = false
+	_action = Action.NONE
 	_set_fists(false, false)
 	rig.end_punch()
 	# Enchaînement direct : le prochain clic part en coup 1 du combo
@@ -761,17 +797,23 @@ func _find_stunned_nearby():
 	return null
 
 
-func _start_spin() -> void:
-	is_spinning = true
-	_spin_t = 0.0
-	_spin_len = spin_duration
-	_spin_offset = 0.0
-	_spin_hits.clear()
+## Oublie le combo en cours et l'appui en attente : une réaction (toupie,
+## slam) prend la main.
+func _clear_combo() -> void:
 	_step = 0
 	_t = 0.0
 	_grace = 0.0
 	_buffered = false
 	_press_t = -1.0
+
+
+func _start_spin() -> void:
+	_clear_combo()
+	_action = Action.SPIN
+	_spin_t = 0.0
+	_spin_len = spin_duration
+	_spin_offset = 0.0
+	_spin_hits.clear()
 	_set_fists(true, true)
 	rig.play_spin()
 
@@ -796,7 +838,7 @@ func _process_spin(delta: float) -> void:
 func cancel_spin() -> void:
 	if not is_spinning:
 		return
-	is_spinning = false
+	_action = Action.NONE
 	_set_fists(false, false)
 	rig.end_spin()
 	_grace = chain_grace
@@ -819,14 +861,10 @@ func _start_whirl(target: Node, throw: bool = false) -> void:
 	if target == null or not is_instance_valid(target) or not target.begin_grab():
 		return
 	_whirl_throw = throw
-	is_spinning = true
+	_clear_combo()
+	_action = Action.SPIN
 	_spin_t = 0.0
 	_spin_hits.clear()
-	_step = 0
-	_t = 0.0
-	_grace = 0.0
-	_buffered = false
-	_press_t = -1.0
 	_set_fists(false, false)   # pas de coups pendant la saisie
 	player.velocity.x = 0.0
 	player.velocity.z = 0.0
@@ -988,16 +1026,12 @@ func _start_slam(target: Node) -> void:
 	if not target.begin_grab():
 		return
 
-	is_slamming = true
+	_clear_combo()
+	_action = Action.SLAM
 	_slam_target = target as Node3D
 	_slam_t = 0.0
 	_slam_impacted = false
 	_slam_grab_from = _slam_target.global_position
-	_step = 0
-	_t = 0.0
-	_grace = 0.0
-	_buffered = false
-	_press_t = -1.0
 	_set_fists(false, false)
 
 	player.velocity.x = 0.0
@@ -1127,7 +1161,7 @@ func _end_slam() -> void:
 	# Sécurité : si l'impact n'a pas eu lieu, on relâche quand même l'abeille
 	if not _slam_impacted and _slam_target != null and is_instance_valid(_slam_target):
 		_slam_target.end_grab()
-	is_slamming = false
+	_action = Action.NONE
 	_slam_target = null
 	rig.end_attack()
 	_grace = chain_grace
@@ -1178,9 +1212,15 @@ func get_available_action() -> String:
 	return target.get_reaction() if target.has_method("get_reaction") else "spin"
 
 
+## Vrai si une action est en cours ou si le joueur esquive : la commande
+## réaction attend qu'il soit libre.
+func _is_busy() -> bool:
+	return _action != Action.NONE or player.is_dodging
+
+
 ## L'ennemi étourdi sur lequel la commande réaction partirait maintenant.
 func _reaction_target():
-	if is_spinning or is_slamming or is_charging or is_punching or player.is_dodging or _step != 0:
+	if _is_busy():
 		return null
 	if not player.controls_enabled or player.is_dead():
 		return null
