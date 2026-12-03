@@ -40,6 +40,6 @@ func _physics_process(_delta: float) -> void:
 
 
 ## Par le groupe plutôt qu'un chemin en dur : la racine ne s'appelle pas
-## pareil d'une scène à l'autre (TestingScene, DungeonTest...).
+## pareil d'une scène à l'autre (DungeonTest, LevelTest...).
 func _player() -> Node3D:
 	return get_tree().get_first_node_in_group("player") as Node3D
