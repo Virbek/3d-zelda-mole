@@ -253,17 +253,6 @@ var punch_back_time: float = 0.22   ## retour
 @onready var hand_r: Node3D = $HandR
 
 
-class Foot:
-	var node: Node3D
-	var side: float = 1.0
-	var planted := Vector3.ZERO
-	var stepping := false
-	var t := 0.0
-	var from := Vector3.ZERO
-	var to := Vector3.ZERO
-	var dur_k := 1.0   ## variation de durée tirée à chaque pas
-
-
 class Hand:
 	var node: Node3D
 	var side: float = 1.0
@@ -271,15 +260,13 @@ class Hand:
 	var vel := Vector3.ZERO
 
 
-var _feet := []
+var _legs: RigFeet = null   ## pieds et pas (voir rig_feet.gd)
 var _hands := []
 var _hang_run_k: float = 0.0     ## 0 en marche → 1 en plein sprint (lissé)
 
 var _body_pos := Vector3.ZERO
 var _body_vel := Vector3.ZERO
 var _watch_t: float = 0.0
-
-var _was_dodging := false
 
 var _ragdoll: bool = false
 var _ragdoll_vel: Dictionary = {}   ## Node3D → vitesse de chute courante
@@ -449,15 +436,7 @@ func _ready() -> void:
 	for n in [body, foot_l, foot_r, hand_l, hand_r]:
 		n.top_level = true
 
-	for data in [[foot_l, -1.0], [foot_r, 1.0]]:
-		var f := Foot.new()
-		f.node = data[0]
-		f.side = data[1]
-		_feet.append(f)
-
-	for f in _feet:
-		f.planted = _rest_target(f)
-		f.node.global_position = f.planted
+	_legs = RigFeet.create(self, player, foot_l, foot_r)
 
 	_body_pos = player.global_position + Vector3.UP * body_height
 	body.global_position = _body_pos
@@ -473,7 +452,7 @@ func _ready() -> void:
 	if use_gauntlets:
 		_attach_gauntlets()
 	if use_boots:
-		_boots = RigBoots.attach(_feet, player.rotation.y, boot_scale, gauntlet_outline)
+		_boots = RigBoots.attach(_legs.feet, player.rotation.y, boot_scale, gauntlet_outline)
 	if use_mole_model:
 		_attach_mole_model()
 	elif use_outfit:
@@ -497,7 +476,10 @@ func _physics_process(delta: float) -> void:
 	
 
 	_update_lead(delta)
-	_update_feet(delta)
+	if _spinning and _spin_two_hands:
+		_legs.update_spin(_spin_angle_t)
+	else:
+		_body_vel = _legs.update(delta, _body_vel)
 	_update_body(delta)
 	_update_charge_body()
 	_update_hands(delta)
@@ -542,11 +524,7 @@ func _watchdog(delta: float) -> void:
 ## l'ancienne position et rejoignent le corps en traversant la salle, fils
 ## électriques étirés derrière eux.
 func snap_to_player() -> void:
-	for f in _feet:
-		f.stepping = false
-		f.t = 0.0
-		f.planted = _rest_target(f)
-		f.node.global_position = f.planted
+	_legs.snap()
 	_snap_upper_body()
 	_reset_tether_bows()
 
@@ -1608,139 +1586,7 @@ func _update_charge_body() -> void:
 
 
 # ---------------------------------------------------------------- PIEDS
-
-## Où le pied "devrait" être, compte tenu de la position et de la vitesse actuelles.
-func _rest_target(f: Foot) -> Vector3:
-	var b: Basis = player.global_transform.basis
-	var hv := Vector3(player.velocity.x, 0.0, player.velocity.z)
-
-	var lead := Vector3.ZERO
-	if hv.length() > 0.1:
-		var l := step_lead
-		if player.is_dodging:
-			l *= dodge_lead_multiplier
-		elif player.is_sprinting:
-			l *= sprint_lead_multiplier
-		lead = hv.normalized() * l
-
-	var p: Vector3 = player.global_position + b.x * f.side * stance_width + lead
-
-	# Cherche le sol réel sous la position visée
-	var space := get_world_3d().direct_space_state
-	var q := PhysicsRayQueryParameters3D.create(
-		p + Vector3.UP * 2.0,
-		p + Vector3.DOWN * 2.0
-	)
-	q.exclude = [player.get_rid()]
-	var hit := space.intersect_ray(q)
-	if hit.is_empty():
-		p.y = player.global_position.y
-	else:
-		p.y = hit.position.y
-
-	return p
-
-
-## Bruit de pas : une des trois variantes (step_1..3) au point d'appui.
-## Clés différentes à chaque pas : la dédup de Sfx ne coupe pas deux pieds
-## qui se posent presque ensemble (atterrissage d'esquive).
-var _step_variant: int = 0
-
-func _play_step(pos: Vector3) -> void:
-	var sfx: Node = get_node_or_null("/root/Sfx")
-	if sfx == null:
-		return
-	_step_variant = (_step_variant + 1 + randi() % 2) % 3
-	var vol: float = lerpf(step_volume_db, sprint_step_volume_db, _run_k())
-	sfx.call("play", "step_%d" % (_step_variant + 1), pos, vol + randf_range(-1.5, 1.5))
-
-
-## 0 à la vitesse de marche, 1 à pleine course.
-func _run_k() -> float:
-	var walk: float = float(player.get("speed"))
-	var run: float = float(player.get("sprint_speed"))
-	var v: float = Vector2(player.velocity.x, player.velocity.z).length()
-	return clampf((v - walk) / maxf(run - walk, 0.01), 0.0, 1.0)
-
-
-## Durée d'un pas selon l'allure : plus on court, plus les pas sont brefs.
-func _step_duration() -> float:
-	return lerpf(step_duration, sprint_step_duration, _run_k())
-
-
-## Les pieds marchent normalement même pendant le poing chargé : le joueur
-## reste au sol, seul son bras part. C'est la différence avec l'ancien dash.
-func _update_feet(delta: float) -> void:
-	if _spinning and _spin_two_hands:
-		_spin_feet()
-		return
-
-	# Au démarrage de l'esquive, les deux pieds décollent ensemble : ça fait un bond
-	if player.is_dodging and not _was_dodging:
-		for f in _feet:
-			f.stepping = true
-			f.t = 0.0
-			f.from = f.planted
-			f.to = _rest_target(f)
-		_body_vel += _feet[0].to - _feet[0].from
-	_was_dodging = player.is_dodging
-
-	# 1. Faire avancer les pas en cours
-	for f in _feet:
-		if f.stepping:
-			var dur: float = dodge_step_duration if player.is_dodging else _step_duration() * f.dur_k
-			f.t += delta / dur
-			if f.t >= 1.0:
-				f.t = 1.0
-				f.stepping = false
-				f.planted = f.to
-				_body_vel.y -= land_impulse
-				_play_step(f.planted)
-			var p: Vector3 = f.from.lerp(f.to, f.t)
-			p.y += sin(f.t * PI) * step_height
-			f.node.global_position = p
-		else:
-			f.node.global_position = f.planted
-
-	# 2. Un seul pied en l'air à la fois (sauf au départ de l'esquive, ci-dessus)
-	for f in _feet:
-		if f.stepping:
-			return
-
-	# 3. Déclencher le pas du pied le plus en retard
-	var worst: Foot = null
-	var worst_dist := step_threshold
-	for f in _feet:
-		var d: float = f.planted.distance_to(_rest_target(f))
-		if d > worst_dist:
-			worst_dist = d
-			worst = f
-
-	if worst != null:
-		worst.stepping = true
-		worst.t = 0.0
-		worst.dur_k = 1.0 + randf_range(-step_duration_jitter, step_duration_jitter)
-		worst.from = worst.planted
-		worst.to = _rest_target(worst)
-
-		var dir: Vector3 = worst.to - worst.from
-		dir.y = 0.0
-		if dir.length() > 0.01:
-			_body_vel += dir.normalized() * push_impulse
-
-
-## Toupie à deux mains : les pieds pivotent avec le corps autour du joueur,
-## en petits pas alternés (un pied décolle pendant que l'autre fait pivot).
-func _spin_feet() -> void:
-	var right: Vector3 = Basis(Vector3.UP, _spin_angle_t).x
-	for f in _feet:
-		var p: Vector3 = player.global_position + right * f.side * stance_width
-		p.y = f.planted.y   # hauteur du sol au début de la toupie
-		f.stepping = false
-		f.planted = p
-		var phase: float = _spin_angle_t * 2.0 + (0.0 if f.side > 0.0 else PI)
-		f.node.global_position = p + Vector3.UP * maxf(sin(phase), 0.0) * step_height * 0.6
-
+# Voir rig_feet.gd (RigFeet).
 
 # ---------------------------------------------------------------- CORPS
 
@@ -1794,7 +1640,7 @@ func _update_body(delta: float) -> void:
 	# --- Rythme des pas : rapide, hors ressort ---
 	var step_t := -1.0
 	var support := 0.0
-	for f in _feet:
+	for f in _legs.feet:
 		if f.stepping:
 			step_t = f.t
 			support = -f.side   # l'appui est sur le pied resté au sol
@@ -1954,7 +1800,7 @@ func _update_hands(delta: float) -> void:
 	# --- Balancement : la main opposée au pied en l'air part devant ---
 	var swing := 0.0
 	var swing_side := 0.0
-	for f in _feet:
+	for f in _legs.feet:
 		if f.stepping:
 			swing = sin(f.t * PI) * hand_swing
 			if player.is_sprinting:
@@ -1965,8 +1811,8 @@ func _update_hands(delta: float) -> void:
 	var b: Basis = body.global_transform.basis
 
 	# Course : écart latéral et longueur de fil, recalculés une fois par frame
-	# _run_k : 0 en marche, 1 en plein sprint
-	var run_target: float = _run_k()
+	# run_k : 0 en marche, 1 en plein sprint
+	var run_target: float = _legs.run_k()
 	_hang_run_k = lerpf(_hang_run_k, run_target, 1.0 - exp(-hang_run_blend * delta))
 	var spread: float = hang_spread
 	var trail: float = hang_run_trail * _hang_run_k

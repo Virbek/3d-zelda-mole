@@ -14,7 +14,7 @@ extends RefCounted
 
 class Entry:
 	var boot: MechBoot
-	var foot: PlayerRig.Foot
+	var foot: RigFeet.Foot
 	var yaw: float = 0.0             ## cap actuel
 	var step_start_yaw: float = 0.0  ## cap au début du pas en cours
 	var was_stepping: bool = false
@@ -26,7 +26,7 @@ var entries: Array[Entry] = []
 static func attach(feet: Array, start_yaw: float, boot_scale: float, outline: float) -> RigBoots:
 	var boots := RigBoots.new()
 	for f in feet:
-		var foot: PlayerRig.Foot = f
+		var foot: RigFeet.Foot = f
 		var b := MechBoot.create(foot.side, outline)
 		var holder: Node3D = foot.node
 		for c in foot.node.get_children():
