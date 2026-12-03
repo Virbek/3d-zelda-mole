@@ -271,19 +271,7 @@ var _watch_t: float = 0.0
 var _ragdoll: bool = false
 var _ragdoll_vel: Dictionary = {}   ## Node3D → vitesse de chute courante
 
-var _spinning: bool = false
-var _spin_k: float = 0.0
-var _spin_angle_t: float = 0.0
-var _spin_two_hands: bool = false
-var _grabbing: bool = false
-var _grab_k: float = 0.0
-var _grab_target: Node3D = null
-var _grab_from: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   ## mains au début (gauche, droite)
-var _grab_seize: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]  ## mains au moment de la prise
-var _whirl_y: float = 0.0     ## décalage vertical des poings (ressort)
-var _whirl_ha: float = 0.0    ## angle des mains (rad), attiré par celui du corps
-var _whirl_hw: float = 0.0    ## vitesse angulaire des mains
-var _whirl_vy: float = 0.0
+var _spin: RigSpin = null   ## toupie et saisie : état et trajectoires (voir rig_spin.gd)
 
 ## Poids courant de l'attraction par la main : 0 = pieds seuls, 1 = main seule.
 ## Lissé pour éviter les à-coups au début et à la fin d'un coup.
@@ -309,7 +297,6 @@ var _swing_w: float = 0.0         ## poids de l'animation en cours (ouverture d'
 var _swing_basis := Basis.IDENTITY   ## repère dans lequel _swing_shift s'applique
 ## Buste avant le décalage d'animation : origine des poses (voir pose_frame)
 var _body_base := Vector3.ZERO
-var _spin_angle0: float = 0.0     ## angle du corps au début de la toupie
 
 ## Gestes animables à l'éditeur de poses (F2 en jeu). Un geste qui a son
 ## fichier data/animations/<geste>.tres le joue ; sinon il garde son
@@ -458,6 +445,7 @@ func _ready() -> void:
 	elif use_outfit:
 		body.add_child(MoleOutfit.create(gauntlet_outline))
 	_poses = RigPoses.new(self)
+	_spin = RigSpin.new(self)
 	if use_tethers:
 		_tethers = RigTethers.attach(self, body, _gauntlets, _boots, shoulder_anchor, use_mole_model)
 
@@ -477,15 +465,15 @@ func _physics_process(delta: float) -> void:
 	
 
 	_update_lead(delta)
-	if _spinning and _spin_two_hands:
-		_legs.update_spin(_spin_angle_t)
+	if _spin.active and _spin.two_hands:
+		_legs.update_spin(_spin.angle)
 	else:
 		_body_vel = _legs.update(delta, _body_vel)
 	_update_body(delta)
 	_update_charge_body()
 	_update_hands(delta)
 	if _gauntlets != null:
-		_gauntlets.update(_is_attacking(), _spinning, delta)
+		_gauntlets.update(_is_attacking(), _spin.active, delta)
 	_update_trails()
 	if _boots != null:
 		_boots.update(player.rotation.y, boot_toe_lift, boot_turn_limit, delta)
@@ -516,7 +504,7 @@ func _watchdog(delta: float) -> void:
 
 	push_warning("Rig : haut du corps décroché (%s), recalé. atk_kind=%d atk_t=%.2f lead_w=%.2f punching=%s charging=%s spinning=%s presenting=%s écart=%.2f m time_scale=%.2f" % [
 		"position invalide" if invalid else "trop loin",
-		_atk_kind, _atk_t, _lead_w, _punching, _charging, _spinning, _presenting, off, Engine.time_scale])
+		_atk_kind, _atk_t, _lead_w, _punching, _charging, _spin.active, _presenting, off, Engine.time_scale])
 	_watch_t = 0.0
 	_snap_upper_body()
 
@@ -840,8 +828,8 @@ func _update_trails() -> void:
 	if _gauntlets == null:
 		return
 	_gauntlets.update_trails(
-		(_atk_kind == 2 and not is_winding_up()) or _atk_kind == 3 or _spinning,
-		(_atk_kind == 1 and not is_winding_up()) or _atk_kind == 3 or _punching or _spinning)
+		(_atk_kind == 2 and not is_winding_up()) or _atk_kind == 3 or _spin.active,
+		(_atk_kind == 1 and not is_winding_up()) or _atk_kind == 3 or _punching or _spin.active)
 
 
 ## Déformation du gantelet qui frappe : étiré pendant la frappe (la vitesse
@@ -932,9 +920,9 @@ func set_animation(slot: StringName, anim: PoseAnimation) -> void:
 
 ## Geste joué en ce moment (un seul à la fois), ou &"".
 func _active_slot() -> StringName:
-	if _spinning:
-		return &"whirl" if _spin_two_hands else &"spin"
-	if _grabbing:
+	if _spin.active:
+		return &"whirl" if _spin.two_hands else &"spin"
+	if _spin.grabbing:
 		return &"grab"
 	if _charging:
 		return &"charge"
@@ -953,15 +941,15 @@ func _slot_time(slot: StringName) -> float:
 		&"punch", &"slam":
 			return _atk_t
 		&"grab":
-			return _grab_k
+			return _spin.grab_k
 		&"charge":
 			return fposmod(_spin_angle / TAU, 1.0)
 		&"punch_release":
 			return _punch_k
 		&"spin":
-			return fposmod((_spin_angle_t - _spin_angle0) / TAU, 1.0)
+			return fposmod((_spin.angle - _spin.angle0) / TAU, 1.0)
 		&"whirl":
-			return fposmod((_whirl_ha - _spin_angle0) / TAU, 1.0)
+			return fposmod((_spin.whirl_ha - _spin.angle0) / TAU, 1.0)
 	return 0.0
 
 
@@ -972,14 +960,14 @@ func _slot_weight(slot: StringName) -> float:
 		&"charge":
 			return smoothstep(0.0, 1.0, _windup_t)
 		&"spin", &"whirl":
-			return minf(clampf(_spin_k / 0.15, 0.0, 1.0), clampf((1.0 - _spin_k) / 0.15, 0.0, 1.0))
+			return minf(clampf(_spin.k / 0.15, 0.0, 1.0), clampf((1.0 - _spin.k) / 0.15, 0.0, 1.0))
 	return 1.0
 
 
 ## Axes des poses : le cap du joueur, ou le corps qui tourne pour les toupies.
 func _frame_basis(slot: StringName, t: float) -> Basis:
 	if slot == &"spin" or slot == &"whirl":
-		return Basis(Vector3.UP, _spin_angle0 + t * TAU)
+		return Basis(Vector3.UP, _spin.angle0 + t * TAU)
 	return Basis(Vector3.UP, player.rotation.y)
 
 
@@ -1017,10 +1005,10 @@ func _anim_hand(slot: StringName, side: float, t: float) -> Variant:
 ## (l'éditeur fait avancer t). mirror = -1 : coup 2.
 func preview_pose(slot: StringName, t: float, mirror: float = 1.0) -> void:
 	_atk_kind = 0
-	_grabbing = false
+	_spin.grabbing = false
 	_charging = false
 	_punching = false
-	_spinning = false
+	_spin.active = false
 	match slot:
 		&"punch":
 			_atk_kind = 1 if mirror > 0.0 else 2
@@ -1029,12 +1017,12 @@ func preview_pose(slot: StringName, t: float, mirror: float = 1.0) -> void:
 			_atk_kind = 3
 			_atk_t = t
 		&"grab":
-			_grabbing = true
-			_grab_k = t
-			_grab_target = null
+			_spin.grabbing = true
+			_spin.grab_k = t
+			_spin.grab_target = null
 			for h in _hands:
 				var i: int = 1 if h.side > 0.0 else 0
-				_grab_from[i] = _hand_rest_world(h.side)
+				_spin.grab_from[i] = _hand_rest_world(h.side)
 		&"charge":
 			_charging = true
 			_charge_k = 1.0
@@ -1048,25 +1036,25 @@ func preview_pose(slot: StringName, t: float, mirror: float = 1.0) -> void:
 			_punch_target = player.global_position - player.global_transform.basis.z * 5.0
 			_punch_target.y = _body_pos.y + punch_height
 		&"spin", &"whirl":
-			_spinning = true
-			_spin_two_hands = slot == &"whirl"
-			_spin_k = 0.5
-			_spin_angle0 = player.rotation.y
-			_spin_angle_t = _spin_angle0 + t * TAU
-			_whirl_ha = _spin_angle_t
-			_whirl_hw = 0.0
-			_whirl_y = 0.0
-			_whirl_vy = 0.0
+			_spin.active = true
+			_spin.two_hands = slot == &"whirl"
+			_spin.k = 0.5
+			_spin.angle0 = player.rotation.y
+			_spin.angle = _spin.angle0 + t * TAU
+			_spin.whirl_ha = _spin.angle
+			_spin.whirl_hw = 0.0
+			_spin.whirl_y = 0.0
+			_spin.whirl_vy = 0.0
 
 
 ## Fin de l'aperçu : plus aucun geste, les mains reviennent en arc.
 func end_preview() -> void:
 	_atk_kind = 0
-	_grabbing = false
+	_spin.grabbing = false
 	_charging = false
 	_punching = false
-	_spinning = false
-	_grab_target = null
+	_spin.active = false
+	_spin.grab_target = null
 	_return_t[0] = -1.0
 	_return_t[1] = -1.0
 
@@ -1231,7 +1219,7 @@ func _attach_mole_model() -> void:
 ## Vrai pendant un geste d'attaque (combo, poing chargé, toupie, charge) :
 ## les gantelets visent et les filaments se courbent.
 func _is_attacking() -> bool:
-	return _atk_kind != 0 or _punching or _spinning or _charging
+	return _atk_kind != 0 or _punching or _spin.active or _charging
 
 
 ## Interpolation de direction sans passer par un vecteur nul.
@@ -1468,7 +1456,7 @@ func _update_body(delta: float) -> void:
 
 	# Toupie à deux mains : le corps est l'axe de rotation, il reste collé au
 	# joueur (sans ressort) pour que le dozer tourne à distance constante.
-	if _spinning and _spin_two_hands:
+	if _spin.active and _spin.two_hands:
 		_body_pos = player.global_position + Vector3.UP * body_height
 		_body_vel = player.velocity
 
@@ -1536,34 +1524,34 @@ func _update_body(delta: float) -> void:
 	_update_swing_body(delta)
 	var slot: StringName = _active_slot()
 	var animated: bool = get_animation(slot) != null
-	if _spinning:
-		body.rotation.y = _spin_angle_t
+	if _spin.active:
+		body.rotation.y = _spin.angle
 		if animated:
 			body.rotation.x = 0.0
 			body.rotation.z = 0.0
 		else:
-			body.rotation.x = deg_to_rad(spin_body_tilt) * _spin_k
-		if _spin_two_hands and not animated:
+			body.rotation.x = deg_to_rad(spin_body_tilt) * _spin.k
+		if _spin.two_hands and not animated:
 			# Contrepoids : le buste part en arrière, à l'opposé du dozer,
 			# d'autant plus que ça tourne vite (+X = haut du corps vers l'arrière)
-			var lean_k: float = minf(_whirl_speed(), clampf((1.0 - _spin_k) / 0.1, 0.0, 1.0))
+			var lean_k: float = minf(_spin.whirl_speed(), clampf((1.0 - _spin.k) / 0.1, 0.0, 1.0))
 			body.rotation.x = deg_to_rad(whirl_lean_back) * lean_k
 			# Et un peu sur le côté où il tourne : _spin_angle_t croît, le
 			# corps tourne vers sa gauche ; +Z = haut du corps vers la gauche
 			body.rotation.z = deg_to_rad(whirl_lean_side) * lean_k
-	elif _grabbing and not animated:
+	elif _spin.grabbing and not animated:
 		# Plonge en avant en tendant les bras, se redresse en arrière en
 		# ramenant la prise (+X = haut du corps vers l'arrière)
 		var split: float = clampf(grab_reach_part, 0.05, 0.95)
 		var grab_lean: float
-		if _grab_k < split:
-			grab_lean = -grab_lean_forward * sin(_grab_k / split * PI * 0.5)
+		if _spin.grab_k < split:
+			grab_lean = -grab_lean_forward * sin(_spin.grab_k / split * PI * 0.5)
 		else:
-			var k2: float = (_grab_k - split) / (1.0 - split)
+			var k2: float = (_spin.grab_k - split) / (1.0 - split)
 			grab_lean = lerpf(-grab_lean_forward, grab_lean_back, smoothstep(0.0, 1.0, k2))
 		body.rotation.x = deg_to_rad(grab_lean)
-		body.global_position += Vector3.DOWN * grab_crouch * sin(_grab_k * PI)
-	elif _grabbing:
+		body.global_position += Vector3.DOWN * grab_crouch * sin(_spin.grab_k * PI)
+	elif _spin.grabbing:
 		body.rotation.x = 0.0
 		body.rotation.z = 0.0
 
@@ -1674,9 +1662,9 @@ func _update_hands(delta: float) -> void:
 
 	for h in _hands:
 		var local := Vector3(hand_offset.x * h.side, hand_offset.y, hand_offset.z)
-		if _grabbing:
-			var grab_p: Vector3 = _grab_hand_position(h.side)
-			var grab_a: Variant = _anim_hand(&"grab", h.side, _grab_k)
+		if _spin.grabbing:
+			var grab_p: Vector3 = _spin.grab_hand_position(h.side)
+			var grab_a: Variant = _anim_hand(&"grab", h.side, _spin.grab_k)
 			if grab_a != null:
 				grab_p = grab_a
 			h.pos = _clip_world(body.global_position, grab_p, hand_clip_radius)
@@ -1684,9 +1672,9 @@ func _update_hands(delta: float) -> void:
 			h.node.global_position = h.pos
 			h.node.rotation = body.rotation
 			continue
-		if _spinning:
-			var spin_p: Vector3 = _spin_hand_position(h.side, delta)
-			var spin_slot: StringName = &"whirl" if _spin_two_hands else &"spin"
+		if _spin.active:
+			var spin_p: Vector3 = _spin.hand_position(h.side, delta)
+			var spin_slot: StringName = &"whirl" if _spin.two_hands else &"spin"
 			var spin_a: Variant = _anim_hand(spin_slot, h.side, _slot_time(spin_slot))
 			if spin_a != null:
 				# Les bras s'ouvrent depuis le repos et s'y referment à la fin
@@ -1903,29 +1891,23 @@ func hit_impact(side: float) -> void:
 
 ## two_hands : les deux mains jointes devant le torse (dozer tenu), plus lent.
 func play_spin(two_hands: bool = false) -> void:
-	_spinning = true
-	_spin_two_hands = two_hands
-	_whirl_y = 0.0
-	_whirl_vy = 0.0
-	_spin_k = 0.0
-	_spin_angle_t = 0.0
+	_spin.active = true
+	_spin.two_hands = two_hands
+	_spin.whirl_y = 0.0
+	_spin.whirl_vy = 0.0
+	_spin.k = 0.0
+	_spin.angle = 0.0
 	if two_hands:
 		# Repart de l'orientation du corps : les mains sont devant lui à la
 		# fin de la saisie, la toupie enchaîne sans saut
-		_spin_angle_t = body.rotation.y
-		_whirl_ha = _spin_angle_t
-		_whirl_hw = 0.0
-	_spin_angle0 = _spin_angle_t
+		_spin.angle = body.rotation.y
+		_spin.whirl_ha = _spin.angle
+		_spin.whirl_hw = 0.0
+	_spin.angle0 = _spin.angle
 
 
 func set_spin_progress(k: float) -> void:
-	_spin_k = clampf(k, 0.0, 1.0)
-
-
-## Vitesse de la toupie à deux mains (fraction de whirl_rate) : lente au
-## départ, de plus en plus rapide jusqu'au lâcher.
-func _whirl_speed() -> float:
-	return lerpf(whirl_start_speed, 1.0, pow(_spin_k, whirl_accel_curve))
+	_spin.k = clampf(k, 0.0, 1.0)
 
 
 # ---------------------------------------------------------------- SAISIE
@@ -1933,117 +1915,28 @@ func _whirl_speed() -> float:
 ## La taupe va chercher target à deux mains et le ramène contre elle.
 ## Combat pilote la progression (set_grab_progress), puis lance la toupie.
 func play_grab(target: Node3D) -> void:
-	_grabbing = true
-	_grab_k = 0.0
-	_grab_target = target
+	_spin.grabbing = true
+	_spin.grab_k = 0.0
+	_spin.grab_target = target
 	for h in _hands:
 		var i: int = 1 if h.side > 0.0 else 0
-		_grab_from[i] = h.pos
-		_grab_seize[i] = h.pos
+		_spin.grab_from[i] = h.pos
+		_spin.grab_seize[i] = h.pos
 
 
 func set_grab_progress(k: float) -> void:
-	_grab_k = clampf(k, 0.0, 1.0)
+	_spin.grab_k = clampf(k, 0.0, 1.0)
 
 
 func end_grab_pose() -> void:
-	_grabbing = false
-	_grab_target = null
-
-
-## Où la main side doit agripper la cible : de part et d'autre, côté joueur.
-func _grab_grip(side: float) -> Vector3:
-	var fwd: Vector3 = -player.global_transform.basis.z
-	fwd.y = 0.0
-	fwd = fwd.normalized()
-	var right: Vector3 = fwd.cross(Vector3.UP)
-	var p: Vector3 = player.global_position + fwd * 1.0 + Vector3.UP * (spin_height + 0.1)
-	if _grab_target != null and is_instance_valid(_grab_target):
-		p = _grab_target.global_position + Vector3.UP * 0.35 - fwd * 0.25
-	return p + right * side * (whirl_hand_gap + 0.18)
-
-
-## Contre le torse, devant : là où la toupie reprendra les mains.
-func _grab_hold(side: float) -> Vector3:
-	var fwd: Vector3 = -player.global_transform.basis.z
-	fwd.y = 0.0
-	fwd = fwd.normalized()
-	var right: Vector3 = fwd.cross(Vector3.UP)
-	var rest_r: float = Vector2(hand_offset.x, hand_offset.z).length()
-	return player.global_position + Vector3.UP * spin_height + fwd * rest_r + right * side * whirl_hand_gap
-
-
-func _grab_hand_position(side: float) -> Vector3:
-	var i: int = 1 if side > 0.0 else 0
-	var split: float = clampf(grab_reach_part, 0.05, 0.95)
-	if _grab_k < split:
-		# Aller : les bras se tendent vers la cible en arc, vite puis en douceur
-		var e: float = 1.0 - pow(1.0 - _grab_k / split, 3.0)
-		var p: Vector3 = _grab_from[i].lerp(_grab_grip(side), e)
-		p.y += sin(e * PI) * grab_arc_height
-		_grab_seize[i] = p
-		return p
-	# Retour : la prise est ramenée contre le torse
-	var k: float = (_grab_k - split) / (1.0 - split)
-	return _grab_seize[i].lerp(_grab_hold(side), smoothstep(0.0, 1.0, k))
+	_spin.grabbing = false
+	_spin.grab_target = null
 
 
 func end_spin() -> void:
-	_spinning = false
+	_spin.active = false
 	_return_t[0] = -1.0
 	_return_t[1] = -1.0
-
-
-## Les deux poings tournent en opposition, à hauteur de torse. Le rayon
-## s'ouvre au démarrage et se referme à la fin : sans ça, les bras
-## apparaissent et disparaissent d'un coup.
-func _spin_hand_position(side: float, delta: float) -> Vector3:
-	if side > 0.0 and not preview_mode:   # une seule fois par frame
-		_spin_angle_t += (whirl_rate * _whirl_speed() if _spin_two_hands else spin_rate) * delta
-		if _spin_two_hands:
-			# Mains attirées par l'avant du torse (ressort amorti sur l'écart
-			# de vitesse, plus un frein de l'air qui creuse le retard)
-			var w_body: float = whirl_rate * _whirl_speed()
-			var acc: float = (_spin_angle_t - _whirl_ha) * whirl_follow_stiffness \
-				+ (w_body - _whirl_hw) * whirl_follow_damping - _whirl_hw * whirl_follow_drag
-			_whirl_hw += acc * delta
-			_whirl_ha += _whirl_hw * delta
-			# Les poings remontent avec la vitesse (et redescendent au lâcher)
-			var speed_k: float = minf(_whirl_speed(), clampf((1.0 - _spin_k) / 0.1, 0.0, 1.0))
-			# Seule la chute passe par le ressort : l'inclinaison tourne trop
-			# vite pour lui (elle serait gommée), elle s'ajoute directement
-			var want_y: float = -whirl_droop * (1.0 - speed_k)
-			_whirl_vy += ((want_y - _whirl_y) * whirl_y_stiffness - _whirl_vy * whirl_y_damping) * delta
-			_whirl_y += _whirl_vy * delta
-
-	# Ouverture/fermeture sur les 15 premiers et derniers pourcents
-	var open: float = clampf(_spin_k / 0.15, 0.0, 1.0)
-	var close: float = clampf((1.0 - _spin_k) / 0.15, 0.0, 1.0)
-	# S'ouvre et se referme sur le rayon de repos des mains, pas sur 0 :
-	# à 0, les deux poings finiraient au milieu du torse.
-	var rest_r: float = Vector2(hand_offset.x, hand_offset.z).length()
-	var r: float = lerpf(rest_r, spin_radius, minf(open, close))
-
-	var center: Vector3 = _body_pos + Vector3.UP * (spin_height - body_height)
-
-	if _spin_two_hands:
-		# Centré sur le joueur lui-même, pas sur le corps à ressort
-		center = player.global_position + Vector3.UP * spin_height
-		# Même ouverture que la toupie normale, les deux mains ensemble, côte
-		# à côte, et DEVANT le torse : (cos, sin) tournait en sens inverse du
-		# corps (body.rotation.y = _spin_angle_t). L'avant du corps est -Z
-		# tourné de _spin_angle_t autour de +Y.
-		var a2: float = _whirl_ha   # angle des mains, pas celui du corps
-		var dir := Vector3(-sin(a2), 0.0, -cos(a2))
-		var perp: Vector3 = dir.cross(Vector3.UP)   # droite du corps : main droite à droite
-		var r2: float = lerpf(rest_r, whirl_hand_radius, minf(open, close))
-		var speed_k2: float = minf(_whirl_speed(), clampf((1.0 - _spin_k) / 0.1, 0.0, 1.0))
-		var y: float = _whirl_y + whirl_tilt * sin(_whirl_ha) * speed_k2
-		return center + dir * r2 + perp * side * whirl_hand_gap + Vector3.UP * y
-
-	var a: float = _spin_angle_t + (0.0 if side > 0.0 else PI)
-
-	return center + Vector3(cos(a), 0.0, sin(a)) * r
 
 
 # ---------------------------------------------------------------- ARCS
