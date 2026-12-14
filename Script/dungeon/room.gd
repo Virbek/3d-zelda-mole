@@ -27,6 +27,8 @@ signal boss_thrown(room: DungeonRoom)
 signal key_collected(room: DungeonRoom)
 ## Le boss est annoncé (son ombre tombe) : premier combat ou revanche.
 signal boss_spawned(room: DungeonRoom, rematch: bool)
+## Une vague commence (index à partir de 0), sur total vagues.
+signal wave_started(room: DungeonRoom, index: int, total: int)
 
 # --- Rempli par le Dungeon avant build() ---
 var data: RoomData
@@ -112,6 +114,7 @@ var _post_positions: Array[Vector3] = [] ## cases « S » du layout : bornes de 
 var _rematch: bool = false                ## le combat en cours est la revanche du boss
 var _pedestal_positions: Array[Vector3] = [] ## cases « R » du layout : piédestaux de relique
 var _wave: int = 0                       ## index de la vague en cours
+var _wave_pending: bool = false          ## la vague suivante est annoncée (délai en cours)
 var _activation: int = 0                 ## change à chaque entrée/sortie : annule les vagues en attente
 
 ## Lettre d'une vague → type d'ennemi.
@@ -293,10 +296,11 @@ func activate(entry: Vector3) -> int:
 			_spawn_boss_corpse()
 		return 0
 
-	if data.waves.is_empty():
+	_wave_pending = false
+	if data.wave_total() == 0:
 		_spawn_random(entry)
 	else:
-		_spawn_wave(0)
+		_start_wave(0)
 	if _alive == 0:
 		_on_all_dead()
 	return _alive
@@ -306,6 +310,7 @@ func activate(entry: Vector3) -> int:
 func deactivate() -> void:
 	is_active = false
 	_activation += 1   # une vague en attente ne doit pas apparaître après le départ
+	_wave_pending = false
 	_rematch = false
 	for e in _enemies:
 		if is_instance_valid(e):
@@ -316,10 +321,27 @@ func deactivate() -> void:
 
 # ---------------------------------------------------------------- ENNEMIS
 
+## Lance la vague index : dessinée si la salle en a, sinon tirée au hasard.
+## Les survivants de la vague précédente restent (renforts).
+func _start_wave(index: int) -> void:
+	# Oublie les ennemis morts et libérés (une instance libérée ne passe pas
+	# dans un filtre typé)
+	var alive: Array[Node] = []
+	for e in _enemies:
+		if is_instance_valid(e):
+			alive.append(e)
+	_enemies = alive
+	if data.waves.is_empty():
+		_spawn_auto_wave(index)
+	else:
+		_spawn_wave(index)
+	var total: int = data.wave_total()
+	if total > 1:
+		wave_started.emit(self, index, total)
+
+
 ## Une vague dessinée : chaque lettre fait apparaître un ennemi sur sa case.
 func _spawn_wave(index: int) -> void:
-	_enemies.clear()
-	_alive = 0
 	var g: Dictionary = RoomData.parse_grid(data.waves[index])
 	for c in g["cells"]:
 		var kind: String = WAVE_KINDS.get(c["ch"], "")
@@ -330,6 +352,22 @@ func _spawn_wave(index: int) -> void:
 		if c["col"] >= dims.x or c["row"] >= dims.y:
 			continue   # hors de la salle (dessin plus grand que la grille)
 		_spawn(kind, grid_to_local(c["col"], c["row"], dims.x, dims.y))
+
+
+## Une vague auto : auto_wave_size ennemis (plus auto_wave_growth par
+## vague), tirés dans auto_mix, placés loin du joueur là où il se trouve.
+func _spawn_auto_wave(index: int) -> void:
+	var kinds: Array[String] = []
+	for ch in data.auto_mix:
+		if ch != "B" and WAVE_KINDS.has(ch):
+			kinds.append(WAVE_KINDS[ch])
+	if kinds.is_empty():
+		push_warning("%s : auto_mix sans lettre valide (c s b m)" % name)
+		return
+	var around: Vector3 = to_local(player.global_position)
+	var n: int = maxi(data.auto_wave_size + index * data.auto_wave_growth, 1)
+	for i in n:
+		_spawn(kinds[randi() % kinds.size()], _random_point(around))
 
 
 func _spawn_random(entry: Vector3) -> void:
@@ -544,34 +582,49 @@ func _blocked(p: Vector3) -> bool:
 
 func _on_enemy_died() -> void:
 	_alive -= 1
-	if _alive > 0 or not is_active:
+	_check_progress()
+
+
+## Après une mort ou une vague : renforts si la salle se vide (il reste au
+## plus reinforce_at ennemis), fin du combat quand tout est mort et qu'il
+## n'y a plus de vague à venir.
+func _check_progress() -> void:
+	if not is_active or _wave_pending:
 		return
 	if _rematch:
+		if _alive > 0:
+			return
 		# Revanche gagnée : elle ne revient plus, même après une mort
 		_rematch = false
 		Inventory.set_flag(_rematch_id())
 		Sfx.play_ui("room_clear")
 		_on_all_dead()
 		return
-	if _wave + 1 < data.waves.size():
-		_next_wave()
-	else:
-		Sfx.play_ui("room_clear")
-		_on_all_dead()
+	if _wave + 1 < data.wave_total():
+		if _alive <= maxi(data.reinforce_at, 0):
+			_next_wave()
+		return
+	if _alive > 0:
+		return
+	Sfx.play_ui("room_clear")
+	_on_all_dead()
 
 
 func _next_wave() -> void:
 	var token: int = _activation
+	_wave_pending = true
 	await get_tree().create_timer(data.wave_delay, false).timeout
 	# Le joueur est peut-être sorti (ou revenu) entre-temps
 	if token != _activation or not is_active:
 		return
+	_wave_pending = false
 	_wave += 1
-	_spawn_wave(_wave)
-	if _alive == 0:
-		# Vague vide (ou lettres inconnues) : on passe directement à la suite
-		_alive = 1
-		_on_enemy_died()
+	var before: int = _alive
+	_start_wave(_wave)
+	# Vague vide (lettres inconnues) : on passe directement à la suite. Sinon
+	# on attend les morts, pour ne pas enchaîner plusieurs petites vagues d'un coup.
+	if _alive == before:
+		_check_progress()
 
 
 func _on_all_dead() -> void:

@@ -82,6 +82,15 @@ class_name PlayerRig
 @export_group("Ressenti des pas")
 @export var bob_height: float = 0.07        ## montée du corps pendant un pas
 @export var sway_degrees: float = 5.0       ## roulis vers le pied d'appui
+## Part de l'inclinaison appliquée de CÔTÉ (roulis) : la traction des pieds
+## change de côté à chaque pas, à 1 le corps tangue fort en marchant.
+@export var side_lean_scale: float = 1.0
+
+@export_group("Respiration au repos")
+@export var breath_period: float = 3.2      ## s, une inspiration + une expiration
+@export var breath_rise: float = 0.018      ## montée du corps à l'inspiration (m)
+@export var breath_swell: float = 0.035     ## gonflement du buste (part de la taille)
+@export var breath_blend: float = 2.5       ## vitesse d'apparition / disparition
 @export var push_impulse: float = 0.9       ## coup de reins au départ du pas
 @export var land_impulse: float = 1.3       ## encaissement à la pose
 
@@ -135,6 +144,9 @@ class_name PlayerRig
 ## Coups 1 et 2 sans animation : des DIRECTS. Le poing part de l'épaule et file en ligne
 ## droite vers l'avant (pas en arc de cercle, ce qui donnait des claques).
 @export var attack_reach: float = 0.85      ## distance du poing tendu devant le buste
+## Allonge le poing tendu de l'animation « punch » (partie devant le buste).
+## Recopié depuis Combat (punch_reach_scale) : une seule source.
+var punch_reach_scale: float = 1.0
 @export var attack_height: float = 0.15     ## hauteur relative au centre du corps
 @export var attack_recover: float = 0.12    ## retour progressif au ressort
 ## Positions du poing dans le repère du joueur (x vers le côté du poing,
@@ -276,6 +288,9 @@ var _spin: RigSpin = null   ## toupie et saisie : état et trajectoires (voir ri
 ## Poids courant de l'attraction par la main : 0 = pieds seuls, 1 = main seule.
 ## Lissé pour éviter les à-coups au début et à la fin d'un coup.
 var _lead_w: float = 0.0
+var _breath_t: float = 0.0
+var _side_lean: float = 0.0    ## roulis lissé de la traction, SANS le roulis des pas
+var _breath_w: float = 0.0
 
 var _stuck_t := [0.0, 0.0]   ## index 0 = gauche, 1 = droite
 
@@ -317,6 +332,17 @@ var animations: Dictionary = {}
 ## Vrai pendant l'édition des poses : pas de magnétisme (le poing va
 ## exactement là où la pose le place)
 var preview_mode: bool = false
+
+## Main droite pilotée de l'extérieur (pelle de la scène ShovelTest) : tant
+## que hand_r_driven est vrai, le poing droit va pile en hand_r_target.
+var hand_r_driven: bool = false
+var hand_r_target := Vector3.ZERO
+## Orientation imposée au gantelet droit pendant ce temps (-Z = jointures).
+var hand_r_basis := Basis.IDENTITY
+## Même chose pour la main gauche (contre « fusil à pompe » de ShovelTest).
+var hand_l_driven: bool = false
+var hand_l_target := Vector3.ZERO
+var hand_l_basis := Basis.IDENTITY
 
 ## Cible du magnétisme. Non typée : un nœud libéré ne peut pas être assigné
 ## à une variable typée Node3D, ce qui ferait planter avant qu'on puisse tester.
@@ -995,6 +1021,8 @@ func _anim_hand(slot: StringName, side: float, t: float) -> Variant:
 		# Écrit pour le poing droit qui frappe ; le coup 2 en miroir
 		var l: Vector3 = anim.sample_hand(t, 1.0)
 		l.x *= side
+		if l.z < 0.0:
+			l.z *= punch_reach_scale
 		return pose_frame(slot, t, side) * l
 	if not anim.animates(side):
 		return null
@@ -1219,7 +1247,7 @@ func _attach_mole_model() -> void:
 ## Vrai pendant un geste d'attaque (combo, poing chargé, toupie, charge) :
 ## les gantelets visent et les filaments se courbent.
 func _is_attacking() -> bool:
-	return _atk_kind != 0 or _punching or _spin.active or _charging
+	return _atk_kind != 0 or _punching or _spin.active or _charging or hand_r_driven or hand_l_driven
 
 
 ## Interpolation de direction sans passer par un vecteur nul.
@@ -1489,6 +1517,19 @@ func _update_body(delta: float) -> void:
 		bob = s * bob_height
 		sway = s * support * deg_to_rad(sway_degrees)
 
+	# --- Respiration : seulement à l'arrêt, hors pas et hors geste ---
+	# (Pas _is_attacking : la pelle tenue en garde compte comme une attaque.)
+	var idle: bool = step_t < 0.0 and _atk_kind == 0 and not _punching and not _charging \
+		and not _spin.active and not _spin.grabbing \
+		and Vector2(player.velocity.x, player.velocity.z).length() < 0.3
+	_breath_w = move_toward(_breath_w, 1.0 if idle else 0.0, breath_blend * delta)
+	_breath_t = fmod(_breath_t + delta / maxf(breath_period, 0.1), 1.0)
+	# Inspiration un peu plus courte que l'expiration
+	var breath: float = (0.5 - 0.5 * cos(TAU * _breath_t)) * smoothstep(0.0, 1.0, _breath_w)
+	bob += breath * breath_rise
+	var swell: float = breath * breath_swell
+	body.scale = Vector3(1.0 + swell, 1.0 + swell * 0.6, 1.0 + swell)
+
 	body.global_position = _body_pos + Vector3.UP * bob
 
 	# --- Inclinaison : dictée par l'origine de la traction ---
@@ -1513,11 +1554,11 @@ func _update_body(delta: float) -> void:
 		-clampf(local_pull.z, -1.0, 1.0) * lean * lean_sign,
 		t
 	)
-	body.rotation.z = lerp(
-		body.rotation.z,
-		clampf(local_pull.x, -1.0, 1.0) * lean * lean_sign,
-		t
-	) + sway
+	# Le roulis des pas s'ajoute APRÈS le lissage : ajouté dedans, il
+	# s'accumulerait d'une image à l'autre (d'autant plus que la physique
+	# tourne vite).
+	_side_lean = lerpf(_side_lean, clampf(local_pull.x, -1.0, 1.0) * lean * lean_sign * side_lean_scale, t)
+	body.rotation.z = _side_lean + sway
 
 	# Toupie et saisie calculées. Avec une animation, c'est elle qui tient
 	# le buste (ajoutée juste après).
@@ -1688,6 +1729,19 @@ func _update_hands(delta: float) -> void:
 			local.z -= swing   # -Z = avant en Godot
 		else:
 			local.z += swing * 0.6
+
+		if h.side < 0.0 and hand_l_driven:
+			h.pos = _clip_world(body.global_position, hand_l_target, hand_clip_radius)
+			h.vel = Vector3.ZERO
+			h.node.global_position = h.pos
+			h.node.rotation = body.rotation
+			continue
+		if h.side > 0.0 and hand_r_driven:
+			h.pos = _clip_world(body.global_position, hand_r_target, hand_clip_radius)
+			h.vel = Vector3.ZERO
+			h.node.global_position = h.pos
+			h.node.rotation = body.rotation
+			continue
 
 		# --- Charge et poing chargé : seule la main droite est pilotée ---
 		# Testé AVANT l'impact : pendant le poing chargé, c'est

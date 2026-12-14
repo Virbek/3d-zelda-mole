@@ -30,6 +30,20 @@ enum KeySource {
 ## Laisse vide pour utiliser les nombres aléatoires du groupe « Ennemis ».
 @export_multiline var waves: PackedStringArray = PackedStringArray()
 @export var wave_delay: float = 1.0      ## pause entre deux vagues
+## Renforts : la vague suivante arrive dès qu'il ne reste plus que ce nombre
+## d'ennemis en vie (vérifié à chaque mort). 0 = seulement quand tout est mort.
+@export var reinforce_at: int = 2
+
+@export_group("Vagues auto")
+## Vagues tirées au hasard à l'entrée, si aucune vague n'est dessinée.
+## 0 = pas de vagues auto (les nombres du groupe « Ennemis » servent alors).
+@export var auto_waves: int = 0
+@export var auto_wave_size: int = 3       ## ennemis dans la première vague
+@export var auto_wave_growth: int = 1     ## ennemis en plus à chaque vague
+## Lettres tirées au sort pour chaque ennemi (c s b m, comme les vagues
+## dessinées). Une lettre répétée sort plus souvent : « mmcs » = moitié
+## de corps à corps.
+@export var auto_mix: String = "mmcs"
 
 @export_group("Ennemis (placement aléatoire)")
 @export var chargers: int = 0
@@ -63,6 +77,14 @@ enum KeySource {
 @export var pillar_count: int = 0
 @export var pillar_spread: float = 0.3   ## fraction de la salle, depuis le centre
 @export var pillar_size: float = 1.2
+
+
+## Nombre de vagues de la salle : dessinées, sinon auto. 0 = placement
+## aléatoire du groupe « Ennemis » (une seule fournée).
+func wave_total() -> int:
+	if not waves.is_empty():
+		return waves.size()
+	return maxi(auto_waves, 0)
 
 
 func enemy_count() -> int:

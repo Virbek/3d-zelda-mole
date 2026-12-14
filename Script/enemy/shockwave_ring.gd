@@ -16,6 +16,8 @@ var max_radius: float = 8.0
 var duration: float = 0.9          ## temps pour atteindre max_radius
 var thickness: float = 0.9         ## largeur de la bande qui fait mal
 var damage: int = 2
+## Faux : onde purement visuelle (coup au sol de la taupe), ne touche pas le joueur
+var hits_player: bool = true
 
 var _t: float = 0.0
 var _hit: bool = false
@@ -78,7 +80,7 @@ func _physics_process(delta: float) -> void:
 	_update_shape(maxf(r, 0.05))
 	_mat.albedo_color.a = 0.85 * (1.0 - k * 0.6)
 
-	if not _hit:
+	if hits_player and not _hit:
 		_check_player(r)
 
 	if k >= 1.0:

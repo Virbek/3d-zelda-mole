@@ -46,6 +46,20 @@ extends Node3D
 @export var enemy_occlusion_range: float = 18.0  ## ennemis pris en compte autour du joueur
 @export var enemy_aim_height: float = 0.8        ## point visé sur l'ennemi (milieu du corps)
 
+@export_group("Orbite")
+## Caméra orbitale, coupée par défaut (caméra dirigée qui cadre la salle).
+## Activée : clic molette maintenu ou stick
+## droit pour tourner autour de la taupe, molette pour zoomer. Le clic droit
+## sert au coup lourd. Le déplacement suit l'orientation (camera_yaw).
+@export var orbit_enabled: bool = false
+@export var orbit_sensitivity: float = 0.005
+@export var orbit_stick_speed: float = 2.5     ## rad/s au stick
+@export var orbit_pitch_min: float = -1.3      ## vue plongeante max (rad)
+@export var orbit_pitch_max: float = -0.15     ## vue rasante max (rad)
+@export var orbit_zoom_min: float = 0.5
+@export var orbit_zoom_max: float = 1.8
+@export var orbit_zoom_step: float = 0.1
+
 @export_group("Salles")
 ## Marge entre le point suivi et les bords de la salle. Plus elle est grande,
 ## moins la caméra s'approche des murs (au-delà de la moitié de la salle,
@@ -77,10 +91,17 @@ var _zoom: float = 1.0
 
 var lock_on: Node = null
 
+var _yaw: float = 0.0
+var _pitch: float = 0.0
+var _user_zoom: float = 1.0
+var _orbiting: bool = false
+
 
 func _ready() -> void:
 	# Pas de dézoom visible au lancement : on part directement à la bonne taille
 	_zoom = 1.0
+	_yaw = rotation.y
+	_pitch = rotation.x
 	if _is_ortho():
 		cam.size = size_normal * zoom_scale
 	else:
@@ -93,12 +114,43 @@ func _ready() -> void:
 var cinematic: bool = false
 
 
+func _unhandled_input(event: InputEvent) -> void:
+	if not orbit_enabled or cinematic:
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_MIDDLE:
+			_orbiting = mb.pressed
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if mb.pressed else Input.MOUSE_MODE_VISIBLE
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_user_zoom = maxf(_user_zoom - orbit_zoom_step, orbit_zoom_min)
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_user_zoom = minf(_user_zoom + orbit_zoom_step, orbit_zoom_max)
+	elif event is InputEventMouseMotion and _orbiting:
+		var mm := event as InputEventMouseMotion
+		_yaw -= mm.relative.x * orbit_sensitivity
+		_pitch = clampf(_pitch - mm.relative.y * orbit_sensitivity, orbit_pitch_min, orbit_pitch_max)
+
+
+func _update_orbit(delta: float) -> void:
+	if not orbit_enabled:
+		return
+	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_RIGHT_X), Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y))
+	if stick.length() > 0.2:
+		_yaw -= stick.x * orbit_stick_speed * delta
+		_pitch = clampf(_pitch - stick.y * orbit_stick_speed * 0.6 * delta, orbit_pitch_min, orbit_pitch_max)
+	rotation = Vector3(_pitch, _yaw, 0.0)
+
+
 func _physics_process(delta: float) -> void:
 	if cinematic:
+		_orbiting = false
 		_update_shake(delta)
 		return
 	if target == null:
 		return
+
+	_update_orbit(delta)
 
 	_update_threat(delta)
 	_update_occlusion(delta)
@@ -125,7 +177,7 @@ func _physics_process(delta: float) -> void:
 
 	var wanted: float = size_sprint if target.is_sprinting else size_normal
 	wanted += threat_zoom * _threat_w
-	wanted *= zoom_scale
+	wanted *= zoom_scale * _user_zoom
 
 	# --- Zoom ---
 	var zt := 1.0 - exp(-zoom_smoothing * delta)
@@ -175,7 +227,9 @@ func clear_bounds() -> void:
 
 
 func _clamp_to_bounds(p: Vector3) -> Vector3:
-	if not _has_bounds:
+	# En orbite on tourne autour de la taupe : le cadrage par salle (pensé
+	# pour la vue fixe du sud) la décentrerait.
+	if not _has_bounds or orbit_enabled:
 		return p
 	var inner: Rect2 = _bounds.grow(-bounds_margin)
 	var c: Vector2 = _bounds.get_center()

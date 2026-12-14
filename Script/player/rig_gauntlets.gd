@@ -170,6 +170,13 @@ func update(attacking: bool, spinning: bool, delta: float) -> void:
 		# face au joueur, quelle que soit la position du bras.
 		if attacking and not spinning:
 			aim = _strike_basis(cur, hand_pos)
+		# Main droite pilotée de l'extérieur (pelle) : orientation imposée
+		if side > 0.0 and rig.hand_r_driven:
+			aim = rig.hand_r_basis.orthonormalized()
+			e.aim = -aim.z
+		elif side < 0.0 and rig.hand_l_driven:
+			aim = rig.hand_l_basis.orthonormalized()
+			e.aim = -aim.z
 
 		var parent_rot: Basis = (g.get_parent() as Node3D).global_basis.orthonormalized()
 		var want_q: Quaternion = (parent_rot.inverse() * aim).get_rotation_quaternion()

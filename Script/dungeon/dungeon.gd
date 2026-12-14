@@ -114,6 +114,9 @@ signal room_changed(cell: Vector2i)
 @export var transition_time: float = 0.6
 @export var entry_depth: float = 1.8      ## distance parcourue dans la nouvelle salle après la porte
 @export var walk_timeout: float = 1.5     ## sécurité : téléporte si le joueur reste coincé
+## Fin de combat : temps réel (s) entre le dernier ennemi tué et la
+## réouverture des portes, le temps du ralenti et du bandeau.
+@export var clear_doors_delay: float = 0.9
 
 @export_group("Scènes d'ennemis")
 @export var charger_scene: PackedScene
@@ -183,6 +186,7 @@ var _ready_done: bool = false
 var _preview_pending: bool = false
 
 var _music: DungeonMusic = null   ## musique et ambiance sonore (voir dungeon_music.gd)
+var _banner: WaveBanner = null   ## « Vague 2/3 », « Salle nettoyée »
 
 
 func _ready() -> void:
@@ -201,6 +205,9 @@ func _ready() -> void:
 	_apply_ambiance()
 	_music = DungeonMusic.new(self)
 	_music.start()
+	_banner = WaveBanner.new()
+	_banner.name = "WaveBanner"
+	add_child(_banner)
 	_build()
 	_restore_progress()
 	keys_changed.emit(keys)
@@ -423,6 +430,7 @@ func _build() -> void:
 		room.boss_thrown.connect(_on_boss_thrown)
 		room.boss_spawned.connect(_on_boss_spawned)
 		room.key_collected.connect(_on_key_collected)
+		room.wave_started.connect(_on_wave_started)
 		_rooms[cell] = room
 
 	for l in valid_links:
@@ -701,13 +709,24 @@ func _auto_walk(target: Vector3, d: Vector3) -> void:
 
 func _on_room_cleared(room: DungeonRoom) -> void:
 	(_progress()["cleared"] as Dictionary)[room.cell] = true
-	if room.cell == _current:
-		# Salle vide dès l'entrée (aucun ennemi à faire apparaître) : elle est
-		# « nettoyée » sans combat, donc pas de ralenti de fin de combat.
-		if _music.in_combat:
-			_play_clear_feedback()
-		_reopen_closed()
-		_music.set_combat(false)
+	if room.cell != _current:
+		return
+	# Salle vide dès l'entrée (aucun ennemi à faire apparaître) : elle est
+	# « nettoyée » sans combat, donc pas de ralenti de fin de combat.
+	if _music.in_combat:
+		_play_clear_feedback()
+		if _banner != null:
+			_banner.show_text("Salle nettoyée", Color("#e8dcc8"))
+		# Les portes restent fermées le temps du ralenti (temps réel)
+		await get_tree().create_timer(clear_doors_delay, true, false, true).timeout
+	_reopen_closed()
+	_music.set_combat(false)
+
+
+## Bandeau « Vague 2/3 » quand une vague commence dans la salle courante.
+func _on_wave_started(room: DungeonRoom, index: int, total: int) -> void:
+	if room.cell == _current and _banner != null:
+		_banner.show_text("Vague %d / %d" % [index + 1, total])
 
 
 ## Fin de la revanche : la porte du bas de la salle du boss est condamnée,

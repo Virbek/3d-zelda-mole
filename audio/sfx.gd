@@ -12,6 +12,7 @@ extends Node
 ##
 ## Usage :
 ##   Sfx.play("hit_light", position)     — son positionné
+##   Sfx.play("hit_tun", position, 0.0, 1.5)  — hauteur imposée (pas de variation)
 ##   Sfx.play_ui("heal")                 — son non positionné
 
 @export var pool_size: int = 12
@@ -79,8 +80,9 @@ func _load_sounds() -> void:
 	print("Sfx : ", sounds.size(), " sons chargés → ", sounds.keys())
 
 
-## Son positionné dans le monde.
-func play(key: String, pos: Vector3, volume_db: float = 0.0) -> void:
+## Son positionné dans le monde. pitch > 0 : hauteur imposée, sans la
+## variation aléatoire (notes qui montent dans un combo, par exemple).
+func play(key: String, pos: Vector3, volume_db: float = 0.0, pitch: float = 0.0) -> void:
 	var stream: AudioStream = _take(key)
 	if stream == null:
 		return
@@ -92,7 +94,7 @@ func play(key: String, pos: Vector3, volume_db: float = 0.0) -> void:
 	p.stream = stream
 	p.global_position = pos
 	p.volume_db = master_volume_db + volume_db
-	p.pitch_scale = 1.0 + randf_range(-pitch_variation, pitch_variation)
+	p.pitch_scale = pitch if pitch > 0.0 else 1.0 + randf_range(-pitch_variation, pitch_variation)
 	p.play()
 
 

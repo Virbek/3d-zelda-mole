@@ -50,9 +50,9 @@ func kill_layer_fades() -> void:
 func start() -> void:
 	# Musique et couches démarrent dans la même frame et tournent toujours
 	# ensemble (couches muettes hors combat) : elles restent calées au temps près.
-	_make_native_loop("music_dungeon")
+	make_native_loop("music_dungeon")
 	for key: String in LAYERS:
-		_make_native_loop(key)
+		make_native_loop(key)
 	# Démarre muette : le chargement de la scène (construction des salles,
 	# premiers rendus) prend du temps et on en entendait un bout. C'est
 	# _enter_first_room qui l'ouvre, ou la laisse muette pour la cinématique.
@@ -65,10 +65,10 @@ func start() -> void:
 	Sfx.attach_loop("amb_insects", _dungeon, -14.0, false)
 
 
-## Boucle gérée par le flux lui-même, sans trou entre deux tours : la relance
+## Boucle gérée par le flux lui-même (sert aussi au canyon), sans trou entre deux tours : la relance
 ## par « finished » d'attach_loop ferait dériver les couches les unes des autres.
 ## begin_sec > 0 : l'intro avant ce point n'est jouée qu'une fois.
-func _make_native_loop(key: String, begin_sec: float = 0.0) -> void:
+static func make_native_loop(key: String, begin_sec: float = 0.0) -> void:
 	var s: AudioStreamWAV = Sfx.sounds.get(key) as AudioStreamWAV
 	if s == null or s.loop_mode == AudioStreamWAV.LOOP_FORWARD:
 		return
@@ -119,7 +119,7 @@ func start_boss(rematch: bool) -> void:
 	if not Sfx.sounds.has(key):
 		return
 	stop_boss()
-	_make_native_loop(key, _dungeon.music_boss_rage_intro_sec if rematch else _dungeon.music_boss_intro_sec)
+	make_native_loop(key, _dungeon.music_boss_rage_intro_sec if rematch else _dungeon.music_boss_intro_sec)
 	_boss = Sfx.attach_loop(key, _dungeon, SILENT_DB, false)
 	_fade_node(_boss, _dungeon.music_boss_db, _dungeon.music_boss_fade_in)
 	_fade_node(_base, SILENT_DB, _dungeon.music_boss_fade_in * 2.0)
@@ -152,7 +152,7 @@ func _fade_node(p: Node, to_db: float, duration: float, free_after: bool = false
 		if prev is Tween and (prev as Tween).is_valid():
 			(prev as Tween).kill()
 	var t := _dungeon.create_tween()
-	t.tween_method(_set_loop_db.bind(p), float(p.get_meta("base_db", 0.0)), to_db, duration)
+	t.tween_method(set_loop_db.bind(p), float(p.get_meta("base_db", 0.0)), to_db, duration)
 	if free_after:
 		t.tween_callback(Sfx.stop_loop.bind(p))
 	p.set_meta("fade_tween", t)
@@ -160,12 +160,12 @@ func _fade_node(p: Node, to_db: float, duration: float, free_after: bool = false
 
 func _fade_loop(p: Node, to_db: float, duration: float, delay: float = 0.0) -> void:
 	var from_db: float = float(p.get_meta("base_db", 0.0))
-	_layers_tween.tween_method(_set_loop_db.bind(p), from_db, to_db, duration).set_delay(delay)
+	_layers_tween.tween_method(set_loop_db.bind(p), from_db, to_db, duration).set_delay(delay)
 
 
 ## Passe par base_db pour que le réglage de volume global reste respecté.
 ## p en Variant : la boucle a pu être libérée pendant le fondu.
-func _set_loop_db(db: float, p: Variant) -> void:
+static func set_loop_db(db: float, p: Variant) -> void:
 	if is_instance_valid(p):
 		p.set_meta("base_db", db)
 		p.set("volume_db", Sfx.master_volume_db + db)

@@ -1,0 +1,8 @@
+[gd_scene format=3 uid="uid://hfv02tplj6fb"]
+
+[ext_resource type="Script" path="res://Script/canyon/canyon_level.gd" id="1_canyon"]
+[ext_resource type="Resource" path="res://data/levels/niveau_1.tres" id="2_gtm5i"]
+
+[node name="Canyon01" type="Node3D" unique_id=1127148882]
+script = ExtResource("1_canyon")
+data = ExtResource("2_gtm5i")

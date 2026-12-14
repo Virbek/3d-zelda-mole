@@ -2,13 +2,19 @@ extends Node
 
 ## Logique de combat du joueur.
 ##
-## Trois outils qui ne se recouvrent pas :
-##   - le combo, en boucle 1→2→1→2..., au contact
-##   - le poing chargé, à distance : le bras part seul ; s'il accroche un
-##     ennemi, le joueur est propulsé jusqu'à lui pour enchaîner le combo
-##   - la commande réaction, débloquée près d'un ennemi étourdi : toupie,
-##     coup lourd ciblé (finisher) ou slam (attraper l'abeille, la fracasser
-##     au sol, dards en étoile) selon ce que l'ennemi étourdi préfère
+## Deux boutons, deux chaînes de coups (voir ComboMove, light_chain et
+## heavy_chain) :
+##   - Léger (attack) : jab, jab, crochet, uppercut, puis balayage final qui
+##     frappe tout autour. Maintenu : le poing chargé, à distance ; s'il
+##     accroche un ennemi, le joueur est propulsé jusqu'à lui pour enchaîner.
+##   - Lourd (attack_heavy) : marteau à deux poings, revers, coup au sol avec
+##     onde de choc. Lent, remplit vite la jauge d'étourdissement.
+##     Près d'un ennemi étourdi, le Lourd lance la commande réaction à la
+##     place : toupie, coup lourd ciblé (finisher) ou slam (attraper
+##     l'abeille, la fracasser au sol) selon ce que l'ennemi préfère.
+## Un appui pendant la fin d'un coup est gardé et joue le coup suivant de sa
+## chaîne ; changer de bouton repart au premier coup de l'autre chaîne.
+## L'esquive interrompt un coup de chaîne.
 ##
 ## L'étourdissement n'est plus une chance sur un coup : chaque ennemi a sa
 ## propre jauge, remplie par les coups reçus (voir add_stun sur l'ennemi),
@@ -30,9 +36,17 @@ extends Node
 @export var fist_box_l_path: NodePath
 @export var fist_box_r_path: NodePath
 
+@export_group("Chaînes")
+## Coups de la chaîne légère, dans l'ordre. Vide : chaîne par défaut
+## (voir _build_default_chains).
+@export var light_chain: Array[ComboMove] = []
+## Coups de la chaîne lourde, dans l'ordre. Vide : chaîne par défaut.
+@export var heavy_chain: Array[ComboMove] = []
+
 @export_group("Combo")
-## Index 0 et 1 : les deux coups de la boucle. Index 2 : réservé au finisher,
-## déclenché uniquement par la commande réaction sur un ennemi étourdi.
+## Seul l'index 2 sert encore : le finisher, déclenché par la commande
+## réaction sur un ennemi étourdi. Les index 0 et 1 (ancienne boucle de deux
+## coups) sont remplacés par les chaînes ci-dessus.
 @export var durations: Array[float] = [0.18, 0.16, 0.42]
 @export var hit_windows: Array[Vector2] = [
 	Vector2(0.25, 0.65),
@@ -61,8 +75,14 @@ extends Node
 ## Vitesse max du bond vers l'ennemi étourdi (évite de traverser la salle).
 @export var finisher_max_speed: float = 12.0
 
+@export_group("Portée")
+## Allonge le poing tendu des coups de chaîne (1 = animation telle quelle)
+@export var punch_reach_scale: float = 1.45
+## Rayon de la zone qui frappe autour de chaque poing (m)
+@export var fist_hit_radius: float = 0.6
+
 @export_group("Rapprochement")
-@export var lunge_range: float = 3.5
+@export var lunge_range: float = 4.5
 ## Poussée de départ (m/s) : freinée ensuite par l'accélération du joueur,
 ## 5 m/s donne un glissé d'environ un demi-mètre.
 @export var lunge_speed: Array[float] = [5.0, 5.0, 4.0]
@@ -186,15 +206,26 @@ var _slam_impacted: bool = false
 var charge_ramp: float = 0.0
 var _charge_sound: Node = null    ## boucle de charge du gantelet, null hors charge
 
-var _step: int = 0                ## 0 = inactif, 1/2 = boucle, 3 = finisher
+## Action créée par script (comme « interact ») : clic droit / Y.
+const HEAVY_ACTION := "attack_heavy"
+
+enum Chain { NONE = -1, LIGHT, HEAVY }
+
+var _move: ComboMove = null       ## coup en cours (Action.COMBO), ou null
+var _finisher_move: ComboMove = null
 var _t: float = 0.0               ## progression normalisée du coup courant
-var _last_step: int = 0
+var _last_chain: int = Chain.NONE ## chaîne du dernier coup joué
+var _last_index: int = -1         ## rang du dernier coup joué dans sa chaîne
 var _grace: float = 0.0
-var _buffered: bool = false
+var _buffered_chain: int = Chain.NONE   ## appui gardé pendant le coup courant
+var _shockwave_done: bool = false
 var _hit_list: Array = []
+## Balayage final en cours (toupie courte de la chaîne légère), ou null
+var _sweep_move: ComboMove = null
 
 var _press_t: float = -1.0        ## -1 = aucun appui en attente
-var _press_step: int = 1          ## coup que l'appui déclenchera s'il est relâché
+var _press_index: int = 0         ## rang que l'appui jouera s'il est relâché
+var _dodge_buffer_chain: int = Chain.NONE
 var _charge_t: float = 0.0
 
 var _punch_t: float = 0.0
@@ -234,7 +265,7 @@ var is_attacking: bool:
 ## Vrai pendant le coup lourd verrouillé sur un ennemi étourdi.
 var is_finishing: bool:
 	get:
-		return _step == 3 and _finisher_target != null
+		return _move != null and _move == _finisher_move and _finisher_target != null
 
 ## Vrai pendant que le joueur est tiré vers l'ennemi accroché.
 var is_zipping: bool:
@@ -250,6 +281,11 @@ var is_movement_locked: bool:
 
 
 func _ready() -> void:
+	ensure_heavy_action()
+	_build_default_chains()
+	_finisher_move = ComboMove.make(3, finisher_duration, hit_windows[2], finisher_damage_multiplier,
+		1.0, lunge_speed[2], finisher_shake, true)
+	_finisher_move.whiff_step = whiff_step_speed[2]
 	_sync_rig_timings()
 	_build_prompt()
 	_sparks = HitSparks.new()
@@ -261,6 +297,46 @@ func _ready() -> void:
 	_set_fists(false, false)
 
 
+## L'action du coup lourd est créée par script : aucun réglage du projet à
+## toucher. Redéfinissable dans Projet → Réglages → Contrôles.
+static func ensure_heavy_action() -> void:
+	if InputMap.has_action(HEAVY_ACTION):
+		return
+	InputMap.add_action(HEAVY_ACTION)
+	var mouse := InputEventMouseButton.new()
+	mouse.button_index = MOUSE_BUTTON_RIGHT
+	InputMap.action_add_event(HEAVY_ACTION, mouse)
+	var pad := InputEventJoypadButton.new()
+	pad.button_index = JOY_BUTTON_Y
+	InputMap.action_add_event(HEAVY_ACTION, pad)
+
+
+## Chaînes par défaut, quand la scène n'en règle pas.
+##   Légère : jab, jab, crochet, uppercut, balayage tout autour.
+##   Lourde : marteau à deux poings, revers, coup au sol avec onde de choc.
+func _build_default_chains() -> void:
+	var full := Vector2(0.05, 0.95)   # les poings de côté ne frappent qu'après l'armé (voir rig)
+	if light_chain.is_empty():
+		var sweep := ComboMove.make(1, 0.42, full, 2.0, 1.5, 0.0, 0.35, true)
+		sweep.sweep = true
+		light_chain = [
+			ComboMove.make(1, 0.27, full, 1.0, 1.0, 7.0, 0.12, false),
+			ComboMove.make(2, 0.27, full, 1.0, 1.0, 7.0, 0.12, false),
+			ComboMove.make(1, 0.31, full, 1.5, 1.2, 7.5, 0.18, false),
+			ComboMove.make(2, 0.33, full, 1.5, 1.3, 7.5, 0.22, false),
+			sweep,
+		]
+	if heavy_chain.is_empty():
+		var ground := ComboMove.make(3, 0.58, Vector2(0.5, 0.8), 2.5, 2.5, 4.5, 0.6, true)
+		ground.shockwave_radius = 3.5
+		ground.shockwave_damage_mult = 1.5
+		heavy_chain = [
+			ComboMove.make(3, 0.46, Vector2(0.45, 0.8), 2.0, 2.0, 6.0, 0.35, true),
+			ComboMove.make(1, 0.40, full, 2.0, 2.0, 6.5, 0.3, true),
+			ground,
+		]
+
+
 ## Le rig dessine le poing chargé avec les durées réglées ici : une seule
 ## source, sinon le poing dessiné et sa hitbox se désynchronisent.
 func _sync_rig_timings() -> void:
@@ -268,13 +344,26 @@ func _sync_rig_timings() -> void:
 	rig.punch_hold_time = punch_hold_time
 	rig.punch_back_time = punch_back_time
 	rig.charge_windup = charge_ramp_time
+	rig.punch_reach_scale = punch_reach_scale
+	for fist in [fist_l, fist_r]:
+		if fist == null:
+			continue
+		for c in fist.get_children():
+			var shape := c as CollisionShape3D
+			if shape != null and shape.shape is SphereShape3D:
+				(shape.shape as SphereShape3D).radius = fist_hit_radius
 
 
-## Le coup 1 mène au coup 2, le coup 2 reboucle sur le coup 1. Le coup 3
-## (finisher) n'est jamais atteint par cette boucle — il ne se déclenche que
-## via la commande réaction, voir _start_finisher.
-func _next_combo_step(current: int) -> int:
-	return 1 if current >= 2 else current + 1
+func _chain_moves(chain: int) -> Array[ComboMove]:
+	return heavy_chain if chain == Chain.HEAVY else light_chain
+
+
+## Rang du prochain coup de chain : la suite du dernier coup si on enchaîne
+## dans la fenêtre et sur la même chaîne, sinon le premier coup.
+func _next_index(chain: int) -> int:
+	if _grace > 0.0 and _last_chain == chain and _last_index + 1 < _chain_moves(chain).size():
+		return _last_index + 1
+	return 0
 
 
 # ---------------------------------------------------------------- ENTRÉES
@@ -284,24 +373,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not player.controls_enabled or player.is_dead():
 		return
 
-	# --- Commande réaction : uniquement près d'un ennemi étourdi ---
-	if event.is_action_pressed("actionEvenement"):
-		if _is_busy():
-			return
-		var target = _find_stunned_nearby()
-		if target == null:
-			return
-		var reaction: String = target.get_reaction() if target.has_method("get_reaction") else "spin"
-		if reaction == "finisher":
-			_start_finisher(target)
-		elif reaction == "slam" and target.has_method("begin_grab"):
-			_start_slam(target)
-		elif reaction == "whirl" and target.has_method("begin_grab"):
-			_start_whirl(target)
-		elif reaction == "boss_throw" and target.has_method("throw_away"):
-			_start_whirl(target, true)
-		else:
-			_start_spin()
+	if event.is_action_pressed(HEAVY_ACTION):
+		_on_heavy_pressed()
 		return
 
 	if not event.is_action_pressed("attack"):
@@ -309,19 +382,60 @@ func _unhandled_input(event: InputEvent) -> void:
 	if player.is_dodging:
 		# Mémorisé : rejoué à la sortie de l'esquive (voir _consume_dodge_buffer)
 		_dodge_buffer_t = dodge_buffer_time
+		_dodge_buffer_chain = Chain.LIGHT
 		return
 	if _action != Action.NONE and _action != Action.COMBO:
 		return
 
 	if _action == Action.NONE:
 		# On ne lance rien tout de suite : il faut voir si le joueur maintient
-		if _grace > 0.0:
-			_press_step = _next_combo_step(_last_step)
-		else:
-			_press_step = 1
+		_press_index = _next_index(Chain.LIGHT)
 		_press_t = 0.0
-	elif _t >= chain_open and _step != 3:
-		_buffered = true   # mémorisé, joué à la fin du coup courant
+	elif _can_buffer():
+		_buffered_chain = Chain.LIGHT   # joué à la fin du coup courant
+
+
+## Lourd : la commande réaction près d'un ennemi étourdi, sinon la chaîne
+## lourde. Pas d'attente de maintien : le coup part à l'appui.
+func _on_heavy_pressed() -> void:
+	if player.is_dodging:
+		_dodge_buffer_t = dodge_buffer_time
+		_dodge_buffer_chain = Chain.HEAVY
+		return
+	if _press_t >= 0.0:
+		return   # un appui léger est en attente (coup ou charge ?)
+	if _action == Action.NONE:
+		if not _try_reaction():
+			_start_chain(Chain.HEAVY)
+	elif _action == Action.COMBO and _can_buffer():
+		_buffered_chain = Chain.HEAVY
+
+
+## Vrai si un appui peut être gardé pour enchaîner : assez tard dans le coup
+## courant, et pas pendant le finisher.
+func _can_buffer() -> bool:
+	return _move != null and _move != _finisher_move and _t >= chain_open
+
+
+## Commande réaction sur l'ennemi étourdi à portée. Faux s'il n'y en a pas.
+func _try_reaction() -> bool:
+	if _is_busy():
+		return false
+	var target = _find_stunned_nearby()
+	if target == null:
+		return false
+	var reaction: String = target.get_reaction() if target.has_method("get_reaction") else "spin"
+	if reaction == "finisher":
+		_start_finisher(target)
+	elif reaction == "slam" and target.has_method("begin_grab"):
+		_start_slam(target)
+	elif reaction == "whirl" and target.has_method("begin_grab"):
+		_start_whirl(target)
+	elif reaction == "boss_throw" and target.has_method("throw_away"):
+		_start_whirl(target, true)
+	else:
+		_start_spin()
+	return true
 
 
 # ---------------------------------------------------------------- BOUCLE
@@ -347,44 +461,69 @@ func _physics_process(delta: float) -> void:
 	if _grace > 0.0:
 		_grace = maxf(_grace - delta, 0.0)
 		if _grace == 0.0:
-			_last_step = 0
+			_last_chain = Chain.NONE
+			_last_index = -1
 
 	if _action != Action.COMBO:
 		return
 
-	var dur: float = combo_duration(_step)
-	_t += delta / maxf(dur, 0.01)
-	if _step == 3:
+	# L'esquive coupe un coup de chaîne (le finisher, lui, verrouille le joueur)
+	if player.is_dodging and not is_finishing:
+		_end_move(false)
+		return
+
+	var dur: float = maxf(_move.duration, 0.01)
+	_t += delta / dur
+	if is_finishing:
 		_steer_finisher(dur)
 	rig.set_attack_progress(minf(_t, 1.0))
 
 	# --- Fenêtre de coup : on n'active les poings que sur cet intervalle ---
-	var w: Vector2 = hit_windows[_step - 1]
+	var w: Vector2 = _move.hit_window
 	var open: bool = _t >= w.x and _t <= w.y
 
-	if _step == 3:
-		_set_fists(open, open)
-	elif _step == 1:
-		_set_fists(false, open)
-	else:
-		_set_fists(open, false)
+	match _move.rig_kind:
+		3:
+			_set_fists(open, open)
+		1:
+			_set_fists(false, open)
+		_:
+			_set_fists(open, false)
 
 	# Pendant l'armé, le poing est derrière la taupe : il ne frappe pas encore
 	if open and not rig.is_winding_up():
 		_collect_hits()
+	if open and _move.shockwave_radius > 0.0 and not _shockwave_done:
+		_shockwave(_move)
 
 	if _t >= 1.0:
-		rig.end_attack()
-		_set_fists(false, false)
-		if _finisher_target != null:
-			_finisher_target = null
-			rig.set_forced_magnet(null)
-		_action = Action.NONE
-		_step = 0
-		_t = 0.0
-		_grace = chain_grace
-		if _buffered:
-			_start(_next_combo_step(_last_step))
+		_end_move(true)
+
+
+## Fin du coup en cours. completed : il est allé au bout, l'appui gardé
+## pendant le coup est joué ; sinon (esquive) il est oublié.
+func _end_move(completed: bool) -> void:
+	rig.end_attack()
+	_set_fists(false, false)
+	if _finisher_target != null:
+		_finisher_target = null
+		rig.set_forced_magnet(null)
+	_action = Action.NONE
+	_move = null
+	_t = 0.0
+	_grace = chain_grace if completed else 0.0
+	var buffered: int = _buffered_chain
+	_buffered_chain = Chain.NONE
+	if not completed:
+		return
+	if buffered == Chain.HEAVY:
+		# Au milieu de la chaîne lourde, on la continue jusqu'au coup au sol ;
+		# sinon (après un coup léger, ou chaîne finie), le Lourd exécute
+		var mid_heavy: bool = _last_chain == Chain.HEAVY and _last_index + 1 < heavy_chain.size()
+		if mid_heavy or not _try_reaction():
+			_start_chain(Chain.HEAVY)
+	elif buffered == Chain.LIGHT:
+		_start_chain(Chain.LIGHT)
 
 
 ## Mort du joueur : tout ce qui est en cours s'arrête (boucle de charge,
@@ -393,7 +532,7 @@ func _physics_process(delta: float) -> void:
 func _abort_on_death() -> void:
 	_press_t = -1.0
 	_dodge_buffer_t = 0.0
-	_buffered = false
+	_buffered_chain = Chain.NONE
 	if is_charging:
 		_stop_charge()
 	if _charge_sound != null:
@@ -406,16 +545,19 @@ func _abort_on_death() -> void:
 		cancel_spin()
 
 
-## Durée réelle (s) du coup `step` : 1 et 2 pour le combo, 3 pour le coup lourd.
-## Lue aussi par l'éditeur de poses pour rejouer le coup à la bonne vitesse.
+## Durée réelle (s) du coup `step` : 1 et 2 pour les deux premiers coups de
+## la chaîne légère, 3 pour le coup lourd du finisher. Lue par l'éditeur de
+## poses pour rejouer le coup à la bonne vitesse.
 func combo_duration(step: int) -> float:
 	if step == 3:
 		return finisher_duration
-	return maxf(durations[step - 1] * combo_slowdown, combo_min_duration)
+	if light_chain.is_empty():
+		return combo_min_duration
+	return light_chain[clampi(step - 1, 0, light_chain.size() - 1)].duration
 
 
-## Un clic pendant l'esquive est rejoué dès qu'elle se termine, comme un
-## appui frais : relâché → coup normal, maintenu → charge.
+## Un appui fait pendant l'esquive est rejoué dès qu'elle se termine, comme
+## un appui frais : léger relâché → coup, maintenu → charge ; lourd → coup.
 func _consume_dodge_buffer(delta: float) -> void:
 	if _dodge_buffer_t <= 0.0:
 		return
@@ -425,25 +567,45 @@ func _consume_dodge_buffer(delta: float) -> void:
 	if _action != Action.NONE or _press_t >= 0.0:
 		return
 	_dodge_buffer_t = 0.0
-	_press_step = _next_combo_step(_last_step) if _grace > 0.0 else 1
-	_press_t = 0.0
+	if _dodge_buffer_chain == Chain.HEAVY:
+		if not _try_reaction():
+			_start_chain(Chain.HEAVY)
+	else:
+		_press_index = _next_index(Chain.LIGHT)
+		_press_t = 0.0
 
 
-func _start(step: int) -> void:
+## Joue le coup suivant de chain (ou le coup index s'il est donné).
+func _start_chain(chain: int, index: int = -1) -> void:
+	var moves: Array[ComboMove] = _chain_moves(chain)
+	if moves.is_empty():
+		return
+	var i: int = index if index >= 0 else _next_index(chain)
+	i = clampi(i, 0, moves.size() - 1)
+	_last_chain = chain
+	_last_index = i
+	var m: ComboMove = moves[i]
+	if m.sweep:
+		_start_sweep(m)
+	else:
+		_start_move(m)
+
+
+func _start_move(m: ComboMove) -> void:
 	_action = Action.COMBO
-	_step = step
-	_last_step = step
+	_move = m
 	_t = 0.0
 	_grace = 0.0
-	_buffered = false
+	_buffered_chain = Chain.NONE
+	_shockwave_done = false
 	_hit_list.clear()
-	rig.play_attack(step)
+	rig.play_attack(m.rig_kind)
 	# Le whoosh part même dans le vide : c'est lui qui dit « le coup est parti »
-	Sfx.play_ui("swing", -8.0 if step != 3 else -4.0)
+	Sfx.play_ui("swing", m.swing_volume_db)
 
-	_lunge(step)
+	_lunge(m)
 
-	if step == 3:
+	if m == _finisher_move:
 		_hop()
 
 
@@ -474,7 +636,7 @@ func _steer_finisher(dur: float) -> void:
 		player.rotation.y = atan2(-to_t.x, -to_t.z)
 
 	# Temps restant avant l'impact ; une fois l'impact atteint, on se pose
-	var hit_at: float = hit_windows[2].x
+	var hit_at: float = _finisher_move.hit_window.x
 	var remaining: float = (hit_at - _t) * dur
 	if remaining <= 0.0 or d <= finisher_standoff:
 		player.velocity.x = 0.0
@@ -486,10 +648,9 @@ func _steer_finisher(dur: float) -> void:
 	player.velocity.z = dir.z * spd
 
 
-## Le finisher n'est plus une suite du combo : c'est ce que déclenche la
-## commande réaction sur un ennemi dont c'est la réaction préférée. On
-## réutilise telle quelle la mécanique du coup 3 (animation, bond, fenêtre
-## de coup à l'index 2), juste sur demande plutôt qu'en enchaînement.
+## Le finisher n'est pas une suite de chaîne : c'est ce que déclenche la
+## commande réaction sur un ennemi dont c'est la réaction préférée (coup à
+## deux mains, bond, fenêtre de coup hit_windows[2]).
 func _start_finisher(target: Node) -> void:
 	if target == null or not is_instance_valid(target):
 		return
@@ -502,19 +663,22 @@ func _start_finisher(target: Node) -> void:
 	_finisher_target = target as Node3D
 	# Le poing vise l'ennemi étourdi, pas celui vers lequel pousse le stick
 	rig.set_forced_magnet(target)
-	_start(3)
+	# Après le finisher, la prochaine chaîne repart du premier coup
+	_last_chain = Chain.NONE
+	_last_index = -1
+	_start_move(_finisher_move)
 
 
 ## Rapproche doucement le joueur de sa cible au démarrage d'un coup, et
 ## l'oriente vers elle. Seulement entre lunge_standoff et lunge_range : au
 ## contact on ne bouge pas, trop loin on ne « téléporte » pas.
-func _lunge(step: int) -> void:
+func _lunge(m: ComboMove) -> void:
 	var target = rig.get_magnet_target()
 	if target == null:
 		var fwd: Vector3 = -player.global_transform.basis.z
 		fwd.y = 0.0
-		if fwd.length() > 0.01 and step - 1 < whiff_step_speed.size():
-			var step_v: Vector3 = fwd.normalized() * whiff_step_speed[step - 1]
+		if fwd.length() > 0.01:
+			var step_v: Vector3 = fwd.normalized() * m.whiff_step
 			player.velocity.x += step_v.x
 			player.velocity.z += step_v.z
 		return
@@ -527,7 +691,7 @@ func _lunge(step: int) -> void:
 
 	player.rotation.y = atan2(-to_e.x, -to_e.z)
 
-	var push: Vector3 = to_e.normalized() * lunge_speed[step - 1]
+	var push: Vector3 = to_e.normalized() * m.lunge_speed
 	player.velocity.x = push.x
 	player.velocity.z = push.z
 
@@ -544,11 +708,11 @@ func _set_fists(left: bool, right: bool) -> void:
 ## Premier contact du coup en cours avec e : remplit sa jauge
 ## d'étourdissement et la récupération du joueur, puis le note dans
 ## _hit_list. Faux si e n'est pas frappable ou a déjà encaissé ce coup.
-func _register_hit(e) -> bool:
+func _register_hit(e, stun: float = 1.0) -> bool:
 	if e == null or not is_instance_valid(e) or e in _hit_list or not e.has_method("take_hit"):
 		return false
 	if e.has_method("add_stun"):
-		e.add_stun()
+		e.add_stun(stun)
 	if player.has_method("add_recover_hit"):
 		player.add_recover_hit()
 	_hit_list.append(e)
@@ -564,27 +728,60 @@ func _collect_hits() -> void:
 
 		for area in fist.get_overlapping_areas():
 			var e = area.get_parent()
-			if not _register_hit(e):
+			if not _register_hit(e, _move.stun):
 				continue
 
 			var dir: Vector3 = _hit_dir(e)
-			if _step == 3 and "damage_per_hit" in e:
-				var dmg: int = maxi(1, int(round(float(e.damage_per_hit) * finisher_damage_multiplier)))
-				e.take_hit(dir, dmg, true)   # attaque réaction : réveille l'étourdi
-			else:
-				e.take_hit(dir)
+			var dmg: int = ComboMove.damage_on(e, _move.damage_mult)
+			# Finisher = attaque réaction : réveille l'étourdi
+			e.take_hit(dir, dmg, _move == _finisher_move)
 
-			if _step == 3:
+			var heavy: bool = _move.heavy_impact
+			if heavy:
 				_play_hit_sound("hit_heavy", e.global_position, 3.0)
 			else:
 				_play_punch_sound(e.global_position)
-			_sparks.burst(fist.global_position, dir, _step == 3)
-			# Micro-gel sur chaque coup du combo, gel franc sur le coup lourd
-			_hit_stop(_step == 3)
-			_shake(finisher_shake if _step == 3 else hit_shake)
+			_sparks.burst(fist.global_position, dir, heavy)
+			# Micro-gel sur un coup léger, gel franc sur un coup lourd
+			_hit_stop(heavy)
+			_shake(_move.shake)
 
 			var side: float = 1.0 if fist == fist_r else -1.0
-			rig.hit_impact(0.0 if _step == 3 else side)
+			rig.hit_impact(0.0 if _move.rig_kind == 3 else side)
+
+
+## Coup au sol de la chaîne lourde : une onde part devant la taupe et
+## frappe tous les ennemis dans le rayon (sauf ceux déjà touchés par ce coup).
+func _shockwave(m: ComboMove) -> void:
+	_shockwave_done = true
+	var fwd: Vector3 = -player.global_transform.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized() if fwd.length() > 0.01 else Vector3.FORWARD
+	var center: Vector3 = player.global_position + fwd * 1.0
+	center.y = player.global_position.y
+
+	for e in get_tree().get_nodes_in_group("enemy"):
+		if not is_instance_valid(e) or not (e is Node3D) or not e.has_method("take_hit"):
+			continue
+		if e in _hit_list:
+			continue
+		var v: Vector3 = (e as Node3D).global_position - center
+		v.y = 0.0
+		if v.length() > m.shockwave_radius:
+			continue
+		if e.has_method("add_stun"):
+			e.add_stun(m.stun)
+		e.take_hit(v.normalized() if v.length() > 0.01 else fwd, ComboMove.damage_on(e, m.shockwave_damage_mult))
+		_hit_list.append(e)
+
+	_shatter_breakables(center, m.shockwave_radius)
+	var ring := ShockwaveRing.spawn(get_tree().current_scene, center + Vector3.UP * 0.05,
+		m.shockwave_radius, 0.3, 0.6, 0)
+	ring.hits_player = false
+	_sparks.burst(center, Vector3.UP, true)
+	Sfx.play("slam", center, 2.0)
+	_hit_stop(true)
+	_shake(m.shake)
 
 
 ## Direction horizontale joueur → ennemi. Collé au joueur (distance ~0),
@@ -616,7 +813,7 @@ func _handle_charge(delta: float) -> void:
 
 		if not Input.is_action_pressed("attack"):
 			_press_t = -1.0
-			_start(_press_step)
+			_start_chain(Chain.LIGHT, _press_index)
 		elif _press_t >= charge_delay:
 			_press_t = -1.0
 			_action = Action.CHARGE
@@ -660,7 +857,7 @@ func _release_charge() -> void:
 
 	# Charge avortée : on rend un coup normal plutôt que rien
 	if _charge_t < charge_min_time:
-		_start(_press_step)
+		_start_chain(Chain.LIGHT, _press_index)
 		return
 
 	var span: float = maxf(charge_max_time - charge_min_time, 0.01)
@@ -773,8 +970,9 @@ func _process_zip(delta: float, total: float) -> void:
 	_action = Action.NONE
 	_set_fists(false, false)
 	rig.end_punch()
-	# Enchaînement direct : le prochain clic part en coup 1 du combo
-	_last_step = 0
+	# Enchaînement direct : le prochain clic part du premier coup de chaîne
+	_last_chain = Chain.NONE
+	_last_index = -1
 	_grace = chain_grace
 
 
@@ -800,11 +998,20 @@ func _find_stunned_nearby():
 ## Oublie le combo en cours et l'appui en attente : une réaction (toupie,
 ## slam) prend la main.
 func _clear_combo() -> void:
-	_step = 0
+	_move = null
 	_t = 0.0
 	_grace = 0.0
-	_buffered = false
+	_buffered_chain = Chain.NONE
 	_press_t = -1.0
+
+
+## Balayage final de la chaîne légère : une toupie courte qui frappe une
+## fois chaque ennemi autour de la taupe, et repousse la foule.
+func _start_sweep(m: ComboMove) -> void:
+	_start_spin()
+	_sweep_move = m
+	_spin_len = m.duration
+	Sfx.play_ui("swing", m.swing_volume_db)
 
 
 func _start_spin() -> void:
@@ -839,6 +1046,7 @@ func cancel_spin() -> void:
 	if not is_spinning:
 		return
 	_action = Action.NONE
+	_sweep_move = null
 	_set_fists(false, false)
 	rig.end_spin()
 	_grace = chain_grace
@@ -1003,12 +1211,26 @@ func _spin_hits_check() -> void:
 			if not e.has_method("take_hit"):
 				continue
 
+			var dir: Vector3 = _hit_dir(e)
+			# Balayage : chaque ennemi n'est touché qu'une fois, fort
+			if _sweep_move != null:
+				if _spin_hits.has(e):
+					continue
+				_spin_hits[e] = _spin_t
+				if e.has_method("add_stun"):
+					e.add_stun(_sweep_move.stun)
+				e.take_hit(dir, ComboMove.damage_on(e, _sweep_move.damage_mult))
+				_play_hit_sound("hit_heavy", e.global_position, 2.0)
+				_sparks.burst(fist.global_position, dir, true)
+				_hit_stop(true)
+				_shake(_sweep_move.shake)
+				continue
+
 			var last: float = _spin_hits.get(e, -999.0)
 			if _spin_t - last < spin_tick:
 				continue
 			_spin_hits[e] = _spin_t
 
-			var dir: Vector3 = _hit_dir(e)
 			e.take_hit(dir, spin_damage, true)   # attaque réaction
 			_play_punch_sound(e.global_position, -3.0)
 			_sparks.burst(fist.global_position, dir)
@@ -1202,7 +1424,7 @@ func _shake(strength: float) -> void:
 		cam.get_parent().shake(strength)
 
 
-## Ce que le clic droit ferait maintenant. Vide = rien de disponible.
+## Ce que le Lourd (clic droit / Y) ferait maintenant. Vide = rien de disponible.
 ## Une seule touche pour plusieurs actions : c'est cette chaîne qui dit
 ## au joueur laquelle, plutôt que de le laisser deviner.
 func get_available_action() -> String:
@@ -1267,7 +1489,7 @@ func _process(delta: float) -> void:
 		_prompt_t = 0.0
 		return
 
-	_prompt.text = _action_key_text("actionEvenement")
+	_prompt.text = _action_key_text(HEAVY_ACTION)
 	_prompt.global_position = target.global_position + Vector3.UP * prompt_height
 	# Apparition en pop puis légère pulsation, pour attirer l'œil sans clignoter
 	_prompt_t += delta
